@@ -9,6 +9,7 @@ import { isRenderBusy, useRender, type RenderController } from './features/useRe
 import type { Api } from './lib/api.ts'
 import { RATIOS } from './lib/camera.ts'
 import { CUT_SPEEDS, CUT_SPEED_PRESETS, GLOW_LABELS, GLOW_LEVELS, cutSpeedHint } from './lib/cut.ts'
+import { messages } from './lib/i18n.ts'
 import { StoreContext, createAppStore, useStore, type AppStore } from './store/useStore.ts'
 
 const storesByApi = new WeakMap<Api, AppStore>()
@@ -92,7 +93,7 @@ export function RenderControls({ render }: { render: RenderController }) {
   return (
     <div className="render-controls">
       <ChoiceGroup
-        label="컷 속도"
+        label={messages.app.cutSpeed}
         name="cut-speed"
         options={CUT_SPEED_OPTIONS}
         selected={cutSpeed}
@@ -101,7 +102,7 @@ export function RenderControls({ render }: { render: RenderController }) {
         onSelect={setCutSpeed}
       />
       <ChoiceGroup
-        label="발광"
+        label={messages.app.glow}
         name="glow"
         options={GLOW_OPTIONS}
         selected={glowLevel}
@@ -109,7 +110,7 @@ export function RenderControls({ render }: { render: RenderController }) {
         onSelect={setGlowLevel}
       />
       <ChoiceGroup
-        label="화면 비율"
+        label={messages.app.ratio}
         name="ratio"
         options={RATIO_OPTIONS}
         selected={ratio}
@@ -126,7 +127,7 @@ export function RenderControls({ render }: { render: RenderController }) {
           if (input) void render.start(input)
         }}
       >
-        <span>영상 만들기</span>
+        <span>{messages.app.start}</span>
         <svg viewBox="0 0 24 24" aria-hidden="true" className="bk-arrow">
           <path d="M4 12h15M13 6l6 6-6 6" />
         </svg>
@@ -146,7 +147,7 @@ function Workspace({ api }: { api: Api }) {
 
   return (
     <div className="ledger">
-      <aside className="ledger__list" aria-label="영상 구성">
+      <aside className="ledger__list" aria-label={messages.app.composition}>
         <div className="heading brand">Crosscut</div>
         <CameraList />
         <FocusRow />
@@ -154,7 +155,7 @@ function Workspace({ api }: { api: Api }) {
       </aside>
       <section
         className="ledger__editor"
-        aria-label={focusSelected ? '따라갈 사람 편집' : '카메라 편집'}
+        aria-label={focusSelected ? messages.app.focusEditor : messages.app.cameraEditor}
       >
         {focusSelected ? <FocusEditor /> : <CameraEditor />}
         <RenderPanel render={render} />

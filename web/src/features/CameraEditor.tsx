@@ -1,5 +1,6 @@
 import { FilePickerButton } from './FilePickerButton.tsx'
 import { MINIMUM_CAMERA_COUNT, displayLabel, sourceText } from '../lib/camera.ts'
+import { messages } from '../lib/i18n.ts'
 import { useStore } from '../store/useStore.ts'
 
 export function CameraEditor() {
@@ -20,10 +21,10 @@ export function CameraEditor() {
   const pending = pendingIds.includes(camera.id)
   const removable = cameras.length > MINIMUM_CAMERA_COUNT
   const placeholder = pending
-    ? '원본을 읽는 중이에요.'
+    ? messages.camera.reading
     : camera.source
-      ? '첫 장면을 가져오지 못했어요. 영상은 그대로 만들 수 있어요.'
-      : '영상 링크를 넣거나 파일을 고르면 첫 장면이 여기 보여요.'
+      ? messages.camera.noThumbnail
+      : messages.camera.empty
 
   return (
     <>
@@ -31,7 +32,7 @@ export function CameraEditor() {
         <h1 className="heading ko editor-head__title">{displayLabel(camera, index)}</h1>
         {!removable && (
           <p className="small ko editor-head__note" id="camera-remove-note">
-            카메라는 두 대 이상 있어야 해요.
+            {messages.camera.minimum}
           </p>
         )}
         <button
@@ -41,7 +42,7 @@ export function CameraEditor() {
           aria-describedby={removable ? undefined : 'camera-remove-note'}
           onClick={() => removeCamera(camera.id)}
         >
-          <span>삭제</span>
+          <span>{messages.common.remove}</span>
         </button>
       </div>
       <div className="thumbnail" aria-busy={pending}>
@@ -53,14 +54,14 @@ export function CameraEditor() {
       </div>
       <div className="ledger-row">
         <label className="title ledger-row__name" htmlFor="camera-source">
-          원본
+          {messages.camera.source}
         </label>
         <div className="ledger-row__value ledger-row__value--source">
           <input
             className="bk-field__input body"
             id="camera-source"
             type="url"
-            placeholder="영상 링크"
+            placeholder={messages.camera.link}
             value={sourceText(camera.source)}
             onChange={(event) => setLink(camera.id, event.target.value)}
           />
@@ -69,13 +70,13 @@ export function CameraEditor() {
             className="bk-btn bk-btn--outline bk-btn--md"
             onFiles={([file]) => void setFile(camera.id, file)}
           >
-            <span>파일 고르기</span>
+            <span>{messages.camera.chooseFile}</span>
           </FilePickerButton>
         </div>
       </div>
       <div className="ledger-row">
         <label className="title ledger-row__name" htmlFor="camera-label">
-          이름
+          {messages.camera.name}
         </label>
         <div className="ledger-row__value">
           <input

@@ -1,4 +1,5 @@
 import { CUT_SPEED_PRESETS, type CutSpeed, type GlowLevel } from './cut.ts'
+import { messages } from './i18n.ts'
 
 export const RATIOS = ['16:9', '4:3', '1:1', '3:4', '9:16'] as const
 
@@ -52,7 +53,7 @@ export function chosenLabel(camera: Camera): string | null {
 }
 
 export function displayLabel(camera: Camera, index: number): string {
-  return chosenLabel(camera) ?? `카메라 ${cameraNumber(index)}`
+  return chosenLabel(camera) ?? messages.camera.numbered(cameraNumber(index))
 }
 
 export function sourceText(source: Source | null): string {

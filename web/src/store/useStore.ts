@@ -21,8 +21,11 @@ import {
   type CutSpeed,
   type GlowLevel,
 } from '../lib/cut.ts'
+import { readFileStorage, writeFileStorage } from '../lib/file-storage.ts'
 import { FOCUS_MODES, uploadedPaths, type FocusImage, type FocusMode } from '../lib/focus.ts'
+import { messages } from '../lib/i18n.ts'
 import { readStorage, writeStorage } from '../lib/storage.ts'
+import { claimInterruptedWork } from '../lib/work-lock.ts'
 
 export const STATE_STORAGE_KEY = 'crosscut/state'
 
@@ -31,17 +34,7 @@ const CAMERA_ID_PATTERN = /^c(\d+)$/
 const FOCUS_IMAGE_ID_PATTERN = /^f(\d+)$/
 const LINK_DEBOUNCE_MILLISECONDS = 500
 
-export const NOTICE_MESSAGES = {
-  invalidLink: 'http:// 나 https:// 로 시작하는 링크를 넣어 주세요.',
-  link: (label: string) =>
-    `${label}의 링크 정보를 읽지 못했어요. 로그인이 필요한 사이트면 영상을 만들 때 로그인 창이 열려요.`,
-  file: (label: string) => `${label}의 영상 파일을 읽지 못했어요. 영상 파일인지 확인해 주세요.`,
-  pending: '원본을 읽는 중이에요. 끝나면 영상 만들기를 다시 눌러 주세요.',
-  tooFew: '원본이 있는 카메라가 두 대 이상 있어야 해요.',
-  focusFile: (name: string) => `${name}을 올리지 못했어요. 이미지 파일인지 확인해 주세요.`,
-  focusPending: '얼굴 사진을 올리는 중이에요. 끝나면 영상 만들기를 다시 눌러 주세요.',
-  focusEmpty: '따라갈 사람의 얼굴 사진을 한 장 이상 올려 주세요.',
-} as const
+export const NOTICE_MESSAGES = messages.notice
 
 export type Selection = { kind: 'camera'; id: string } | { kind: 'focus' }
 
@@ -53,12 +46,13 @@ export interface PersistedState {
   nextId: number
   focusMode: FocusMode
   focusImages: FocusImage[]
-}
-
-export interface AppState extends PersistedState {
   selection: Selection | null
   pendingIds: string[]
   notice: string | null
+}
+
+export interface AppState extends PersistedState {
+  resumeInterruptedWork: () => Promise<void>
   addCamera: () => void
   removeCamera: (id: string) => void
   selectCamera: (id: string) => void
@@ -81,12 +75,41 @@ function thumbnailUrlOf(thumbnail: Thumbnail | null | undefined): string | null 
   return thumbnail?.url ?? null
 }
 
+function cameraFileKey(id: string): string {
+  return `camera/${id}`
+}
+
+function focusFileKey(id: string): string {
+  return `focus/${id}`
+}
+
+function cameraSelection(id: string | undefined): Selection | null {
+  return id ? { kind: 'camera', id } : null
+}
+
 function initialCameras(): { cameras: Camera[]; nextId: number } {
   const cameras = Array.from({ length: MINIMUM_CAMERA_COUNT }, (_unused, index) =>
     createCamera(`c${index + 1}`),
   )
 
   return { cameras, nextId: cameras.length + 1 }
+}
+
+function initialState(): PersistedState {
+  const { cameras, nextId } = initialCameras()
+
+  return {
+    ratio: RATIOS[0],
+    cutSpeed: DEFAULT_CUT_SPEED,
+    glowLevel: DEFAULT_GLOW,
+    cameras,
+    nextId,
+    focusMode: FOCUS_MODES[0],
+    focusImages: [],
+    selection: cameraSelection(cameras[0]?.id),
+    pendingIds: [],
+    notice: null,
+  }
 }
 
 function highestNumber(ids: readonly string[], pattern: RegExp): number {
@@ -97,9 +120,34 @@ function loadFocusImages(value: unknown): FocusImage[] {
   if (!Array.isArray(value)) return []
 
   return value.flatMap((image: Partial<FocusImage>) =>
-    typeof image?.id === 'string' && typeof image.path === 'string' && image.path
-      ? [{ id: image.id, name: String(image.name ?? ''), path: image.path, previewUrl: null }]
+    typeof image?.id === 'string'
+      ? [
+          {
+            id: image.id,
+            name: String(image.name ?? ''),
+            path: typeof image.path === 'string' && image.path ? image.path : null,
+            previewUrl: null,
+          },
+        ]
       : [],
+  )
+}
+
+function loadSelection(value: unknown, cameras: readonly Camera[]): Selection | null {
+  const selection = value as Partial<{ kind: string; id: string }> | null
+
+  if (selection?.kind === 'focus') return { kind: 'focus' }
+
+  const known = cameras.some((camera) => camera.id === selection?.id)
+
+  return cameraSelection(selection?.kind === 'camera' && known ? selection.id : cameras[0]?.id)
+}
+
+function loadPendingIds(value: unknown, cameras: readonly Camera[]): string[] {
+  if (!Array.isArray(value)) return []
+
+  return value.filter(
+    (id): id is string => typeof id === 'string' && cameras.some((camera) => camera.id === id),
   )
 }
 
@@ -132,6 +180,9 @@ export function loadState(): PersistedState | null {
         ? (parsed.focusMode as FocusMode)
         : FOCUS_MODES[0],
       focusImages: loadFocusImages(parsed.focusImages),
+      selection: loadSelection(parsed.selection, parsed.cameras),
+      pendingIds: loadPendingIds(parsed.pendingIds, parsed.cameras),
+      notice: typeof parsed.notice === 'string' ? parsed.notice : null,
     }
   } catch {
     return null
@@ -139,7 +190,7 @@ export function loadState(): PersistedState | null {
 }
 
 function persistedFocusImages(images: readonly FocusImage[]): FocusImage[] {
-  return images.flatMap((image) => (image.path ? [{ ...image, previewUrl: null }] : []))
+  return images.map((image) => ({ ...image, previewUrl: null }))
 }
 
 function replaceById<Item extends { id: string }>(
@@ -153,15 +204,7 @@ function replaceById<Item extends { id: string }>(
 export function createAppStore(
   api: Pick<Api, 'linkDefaults' | 'fileDefaults' | 'uploadFile'>,
 ): AppStore {
-  const persisted = loadState()
-  const initial = persisted ?? {
-    ratio: RATIOS[0],
-    cutSpeed: DEFAULT_CUT_SPEED,
-    glowLevel: DEFAULT_GLOW,
-    ...initialCameras(),
-    focusMode: FOCUS_MODES[0],
-    focusImages: [],
-  }
+  const initial = loadState() ?? initialState()
   const linkTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const tokens = new Map<string, number>()
   let nextFocusImageId =
@@ -231,6 +274,7 @@ export function createAppStore(
 
       if (image.previewUrl) URL.revokeObjectURL(image.previewUrl)
 
+      void writeFileStorage(focusFileKey(id), null)
       set({ focusImages: get().focusImages.filter((candidate) => candidate.id !== id) })
     }
 
@@ -245,15 +289,56 @@ export function createAppStore(
       }
     }
 
-    function cameraSelection(id: string | undefined): Selection | null {
-      return id ? { kind: 'camera', id } : null
+    async function resumeCamera(id: string) {
+      const camera = get().cameras.find((candidate) => candidate.id === id)
+
+      if (camera?.source?.kind === 'link') {
+        await resolveLink(id, camera.source.url, beginResolve(id))
+        return
+      }
+
+      const token = beginResolve(id)
+      const file = await readFileStorage(cameraFileKey(id))
+
+      if (!isCurrent(id, token)) return
+
+      if (file) {
+        await get().setFile(id, file)
+        return
+      }
+
+      setPending(id, false)
+      set({ notice: NOTICE_MESSAGES.file(labelOf(id)) })
+    }
+
+    async function resumeFocusImage(image: FocusImage) {
+      const file = await readFileStorage(focusFileKey(image.id))
+
+      if (!get().focusImages.some((candidate) => candidate.id === image.id)) return
+
+      if (!file) {
+        if (image.path) return
+
+        removeFocusImage(image.id)
+        set({ notice: NOTICE_MESSAGES.focusFile(image.name) })
+        return
+      }
+
+      updateFocusImage(image.id, { previewUrl: URL.createObjectURL(file) })
+
+      if (!image.path) await uploadFocusImage(image.id, file)
     }
 
     return {
       ...initial,
-      selection: cameraSelection(initial.cameras[0]?.id),
-      pendingIds: [],
-      notice: null,
+
+      resumeInterruptedWork: async () => {
+        const { pendingIds, focusImages } = get()
+
+        if (!(await claimInterruptedWork())) return
+
+        await Promise.all([...pendingIds.map(resumeCamera), ...focusImages.map(resumeFocusImage)])
+      },
 
       addCamera: () => {
         const { cameras, nextId } = get()
@@ -269,6 +354,7 @@ export function createAppStore(
       removeCamera: (id) => {
         beginResolve(id)
         setPending(id, false)
+        void writeFileStorage(cameraFileKey(id), null)
 
         const { selection } = get()
         const cameras = get().cameras.filter((camera) => camera.id !== id)
@@ -294,6 +380,7 @@ export function createAppStore(
           },
         }))
 
+        added.forEach(({ file, image }) => void writeFileStorage(focusFileKey(image.id), file))
         set({
           focusImages: [...get().focusImages, ...added.map(({ image }) => image)],
           notice: null,
@@ -317,6 +404,7 @@ export function createAppStore(
         const trimmed = url.trim()
         const source: Source | null = trimmed ? { kind: 'link', url: trimmed } : null
 
+        void writeFileStorage(cameraFileKey(id), null)
         updateCamera(id, { source, defaultLabel: null, thumbnailUrl: null })
 
         if (!trimmed) {
@@ -351,6 +439,7 @@ export function createAppStore(
       setFile: async (id, file) => {
         const token = beginResolve(id)
 
+        void writeFileStorage(cameraFileKey(id), file)
         updateCamera(id, { source: null, defaultLabel: null, thumbnailUrl: null })
         set({ notice: null })
         setPending(id, true)
@@ -368,7 +457,10 @@ export function createAppStore(
         } catch {
           if (isCurrent(id, token)) set({ notice: NOTICE_MESSAGES.file(labelOf(id)) })
         } finally {
-          if (isCurrent(id, token)) setPending(id, false)
+          if (isCurrent(id, token)) {
+            setPending(id, false)
+            void writeFileStorage(cameraFileKey(id), null)
+          }
         }
       },
 
@@ -425,7 +517,10 @@ export function createAppStore(
       current.cameras === previous.cameras &&
       current.nextId === previous.nextId &&
       current.focusMode === previous.focusMode &&
-      current.focusImages === previous.focusImages
+      current.focusImages === previous.focusImages &&
+      current.selection === previous.selection &&
+      current.pendingIds === previous.pendingIds &&
+      current.notice === previous.notice
     ) {
       return
     }
@@ -441,9 +536,14 @@ export function createAppStore(
         nextId: current.nextId,
         focusMode: current.focusMode,
         focusImages: persistedFocusImages(current.focusImages),
+        selection: current.selection,
+        pendingIds: current.pendingIds,
+        notice: current.notice,
       }),
     )
   })
+
+  void store.getState().resumeInterruptedWork()
 
   return store
 }

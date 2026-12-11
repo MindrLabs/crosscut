@@ -1,20 +1,8 @@
 import { cameraNumber } from './camera.ts'
+import { messages } from './i18n.ts'
 import type { JobEvent } from './websocket-client.ts'
 
-export const STAGE_LABELS: Readonly<Record<string, string>> = {
-  'plan-crosscut/resolve-cameras': '카메라 영상 준비',
-  'plan-crosscut/fit-cameras': '카메라 영상 크기 맞추기',
-  'plan-crosscut/embed-focus-person': '얼굴 사진 분석',
-  'detect-cut-plan/sync-sources': '소리로 카메라 맞추기',
-  'detect-cut-plan/measure-camera-motion': '카메라 움직임 찾기',
-  'detect-cut-plan/score-analysis-chunks': '얼굴 찾기',
-  'detect-cut-plan/track-beats': '박자 찾기',
-  'detect-cut-plan/build-edit-plan': '컷 계획 세우기',
-  'render-cut-edit/render-segments': '컷 렌더',
-  'render-cut-edit/concatenate-segments': '컷 이어 붙이기',
-  'render-cut-edit/lay-soundtrack': '소리 입히기',
-  'render-cut-edit/publish': '저장',
-}
+export const STAGE_LABELS: Readonly<Record<string, string>> = messages.stages
 
 const RENDER_LINE_KEY = 'render-cut-edit/render-segments'
 const RENDERED_SEGMENT_KEY = 'render-segment/encode-segment'

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { Api } from '../lib/api.ts'
 import type { RenderInput } from '../lib/camera.ts'
+import { messages } from '../lib/i18n.ts'
 import {
   applyJobEvent,
   emptyProgress,
@@ -17,21 +18,13 @@ import {
   type StartedTask,
   type TaskState,
 } from '../lib/websocket-client.ts'
+import { claimInterruptedWork } from '../lib/work-lock.ts'
 
 export const RENDER_TASK_STORAGE_KEY = 'crosscut/render-task'
+export const RENDER_VIEW_STORAGE_KEY = 'crosscut/render-view'
 const FALLBACK_FILE_NAME = 'crosscut.mp4'
 
-export const RENDER_MESSAGES = {
-  running: '영상을 만들고 있어요.',
-  cancelling: '취소하는 중이에요.',
-  resuming: '이어서 만드는 중이에요.',
-  waiting:
-    '새로 열린 브라우저 창에서 로그인을 기다리고 있어요. 로그인한 뒤 이어서 만들기를 눌러 주세요.',
-  done: '영상을 만들었어요.',
-  cancelled: '영상 만들기를 취소했어요.',
-  failed: '영상을 만들지 못했어요. 영상 서버 로그에서 실패한 단계를 확인한 뒤 다시 만들어 주세요.',
-  disconnected: '영상 서버와 연결이 끊겼어요. 영상 서버가 실행 중인지 확인해 주세요.',
-} as const
+export const RENDER_MESSAGES = messages.render
 
 export interface RenderOutput {
   url?: string
@@ -61,6 +54,7 @@ export interface RenderController {
 
 const HIDDEN: RenderView = { kind: 'hidden' }
 const BUSY_KINDS: readonly RenderView['kind'][] = ['running', 'cancelling', 'resuming', 'waiting']
+const SETTLED_KINDS: readonly RenderView['kind'][] = ['done', 'cancelled', 'failed', 'disconnected']
 
 export function isRenderBusy(view: RenderView): boolean {
   return BUSY_KINDS.includes(view.kind)
@@ -75,6 +69,7 @@ export function outputFileName(output: RenderOutput): string {
 interface RenderStage {
   stage: 'plan' | 'render'
   glowIntensity: number
+  input?: RenderInput
   plan?: EditPlan
   cameras?: ResolvedCameras
 }
@@ -83,26 +78,67 @@ interface StartedStage extends RenderStage {
   taskId: string
 }
 
-function rememberTask(record: StartedStage) {
-  writeStorage('sessionStorage', RENDER_TASK_STORAGE_KEY, JSON.stringify(record))
+interface RememberedStage extends RenderStage {
+  taskId?: string
+  cancelRequested?: boolean
+}
+
+interface SavedRender {
+  view: RenderView
+  progress: RenderProgress
+}
+
+function rememberTask(record: RememberedStage) {
+  writeStorage('localStorage', RENDER_TASK_STORAGE_KEY, JSON.stringify(record))
 }
 
 function forgetTask() {
-  writeStorage('sessionStorage', RENDER_TASK_STORAGE_KEY, null)
+  writeStorage('localStorage', RENDER_TASK_STORAGE_KEY, null)
 }
 
-function rememberedTask(): StartedStage | null {
-  const stored = readStorage('sessionStorage', RENDER_TASK_STORAGE_KEY)
+function rememberedTask(): RememberedStage | null {
+  const stored = readStorage('localStorage', RENDER_TASK_STORAGE_KEY)
 
   if (!stored) return null
 
   try {
-    const record = JSON.parse(stored) as StartedStage
+    const record = JSON.parse(stored) as RememberedStage
 
-    return record && typeof record.taskId === 'string' ? record : null
+    if (!record || (record.stage !== 'plan' && record.stage !== 'render')) return null
+
+    return record.taskId === undefined || typeof record.taskId === 'string' ? record : null
   } catch {
     return null
   }
+}
+
+function rememberCancel(cancelRequested: boolean) {
+  const record = rememberedTask()
+
+  if (record) rememberTask({ ...record, cancelRequested })
+}
+
+function savedRender(): SavedRender | null {
+  const stored = readStorage('localStorage', RENDER_VIEW_STORAGE_KEY)
+
+  if (!stored) return null
+
+  try {
+    const saved = JSON.parse(stored) as SavedRender
+    const known = [...BUSY_KINDS, ...SETTLED_KINDS].includes(saved?.view?.kind)
+
+    return known && Array.isArray(saved.progress?.lines) ? saved : null
+  } catch {
+    return null
+  }
+}
+
+function initialView(): RenderView {
+  const saved = savedRender()
+
+  if (!saved || (isRenderBusy(saved.view) && !rememberedTask())) return HIDDEN
+
+  return saved.view
 }
 
 function plannedEdit(output: unknown): Pick<RenderStage, 'plan' | 'cameras'> | null {
@@ -118,8 +154,10 @@ function isInterrupted(state: TaskState): boolean {
 }
 
 export function useRender({ api }: { api: Api }): RenderController {
-  const [view, setView] = useState<RenderView>(HIDDEN)
-  const [progress, setProgress] = useState<RenderProgress>(() => emptyProgress())
+  const [view, setView] = useState<RenderView>(initialView)
+  const [progress, setProgress] = useState<RenderProgress>(
+    () => savedRender()?.progress ?? emptyProgress(),
+  )
   const mounted = useRef(false)
   const activeTaskId = useRef<string | null>(null)
   const inProgress = useRef(false)
@@ -133,6 +171,14 @@ export function useRender({ api }: { api: Api }): RenderController {
       mounted.current = false
     }
   }, [])
+
+  useEffect(() => {
+    writeStorage(
+      'localStorage',
+      RENDER_VIEW_STORAGE_KEY,
+      view.kind === 'hidden' ? null : JSON.stringify({ view, progress }),
+    )
+  }, [view, progress])
 
   const show = useCallback((next: RenderView) => {
     if (mounted.current) setView(next)
@@ -223,6 +269,8 @@ export function useRender({ api }: { api: Api }): RenderController {
     async (begin: () => Promise<StartedTask>, stage: RenderStage): Promise<RenderStage | null> => {
       let started
 
+      rememberTask(stage)
+
       try {
         started = await begin()
       } catch {
@@ -236,7 +284,7 @@ export function useRender({ api }: { api: Api }): RenderController {
       const record = { ...stage, taskId: started.task_id }
 
       activeTaskId.current = started.task_id
-      rememberTask(record)
+      rememberTask({ ...record, cancelRequested: cancelRequested.current })
       report(started as TaskState)
 
       const following = follow(record, false)
@@ -247,6 +295,7 @@ export function useRender({ api }: { api: Api }): RenderController {
         } catch {
           if (activeTaskId.current === started.task_id) {
             cancelRequested.current = false
+            rememberCancel(false)
             show({ kind: 'disconnected' })
           }
         }
@@ -283,6 +332,7 @@ export function useRender({ api }: { api: Api }): RenderController {
       const next = await launch(() => api.startPlan(input), {
         stage: 'plan',
         glowIntensity: input.glow_intensity,
+        input,
       })
 
       if (next) await render(next)
@@ -291,20 +341,36 @@ export function useRender({ api }: { api: Api }): RenderController {
   )
 
   const reattach = useCallback(async () => {
+    if (!(await claimInterruptedWork())) return
+
     const record = rememberedTask()
 
     if (!record || inProgress.current) return
 
+    const { taskId } = record
+
+    if (!taskId) {
+      forgetTask()
+      show({ kind: 'disconnected' })
+      return
+    }
+
+    const saved = savedRender()
+
     inProgress.current = true
-    activeTaskId.current = record.taskId
+    activeTaskId.current = taskId
+    cancelRequested.current = Boolean(record.cancelRequested)
+    resumeRequested.current = false
     track(() => {
+      if (saved) return saved.progress
+
       const reattached = emptyProgress(true)
 
       return record.plan ? withPlan(reattached, record.plan, record.cameras) : reattached
     })
-    show({ kind: 'running' })
+    show({ kind: cancelRequested.current ? 'cancelling' : 'running' })
 
-    const next = await follow(record, true)
+    const next = await follow({ ...record, taskId }, true)
 
     if (next) await render(next)
   }, [follow, render, show, track])
@@ -329,6 +395,7 @@ export function useRender({ api }: { api: Api }): RenderController {
     const taskId = activeTaskId.current
 
     cancelRequested.current = true
+    rememberCancel(true)
     show({ kind: 'cancelling' })
 
     try {
@@ -337,6 +404,7 @@ export function useRender({ api }: { api: Api }): RenderController {
       if (activeTaskId.current !== taskId) return
 
       cancelRequested.current = false
+      rememberCancel(false)
       show({ kind: 'disconnected' })
     }
   }, [api, show])

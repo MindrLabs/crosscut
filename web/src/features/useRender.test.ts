@@ -116,7 +116,7 @@ describe('useRender', () => {
 
   it('reattaches to the render task with the stored plan', async () => {
     const { api, watches } = fakeApi()
-    sessionStorage.setItem(
+    localStorage.setItem(
       RENDER_TASK_STORAGE_KEY,
       JSON.stringify({ stage: 'render', taskId: 'render-1', glowIntensity: 0, plan: PLAN }),
     )

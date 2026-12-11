@@ -1,4 +1,5 @@
 import { cameraNumber, chosenLabel } from '../lib/camera.ts'
+import { messages } from '../lib/i18n.ts'
 import { useStore } from '../store/useStore.ts'
 
 export function CameraList() {
@@ -24,10 +25,12 @@ export function CameraList() {
               >
                 <span className="title numeric camera-row__number">{cameraNumber(index)}</span>
                 <span className="title ko camera-row__label">
-                  {chosenLabel(camera) ?? '카메라'}
+                  {chosenLabel(camera) ?? messages.camera.unnamed}
                 </span>
                 {selected && (
-                  <span className="bk-tag bk-tag--line label ko camera-row__tag">편집 중</span>
+                  <span className="bk-tag bk-tag--line label ko camera-row__tag">
+                    {messages.common.editing}
+                  </span>
                 )}
               </button>
             </li>
@@ -38,7 +41,7 @@ export function CameraList() {
         <span className="nav add-camera__mark" aria-hidden="true">
           +
         </span>
-        카메라 추가
+        {messages.camera.add}
       </button>
     </>
   )

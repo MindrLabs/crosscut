@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 
 import { RENDER_MESSAGES, outputFileName, type RenderController } from './useRender.ts'
+import { messages } from '../lib/i18n.ts'
 import { progressLabel, type ProgressLine, type RenderProgress } from '../lib/progress.ts'
 import { useStore } from '../store/useStore.ts'
 
@@ -16,7 +17,9 @@ function elapsedText(seconds: number): string {
   const total = Math.max(1, Math.round(seconds))
   const minutes = Math.floor(total / 60)
 
-  return minutes ? `${minutes}분 ${total % 60}초` : `${total}초`
+  return minutes
+    ? messages.render.elapsedMinutes(minutes, total % 60)
+    : messages.render.elapsedSeconds(total)
 }
 
 function Progress({ progress }: { progress: RenderProgress }) {
@@ -34,9 +37,7 @@ function Progress({ progress }: { progress: RenderProgress }) {
     <div className="render-progress" aria-live="off">
       <ol className="progress-log" ref={log}>
         {reattached && (
-          <li className="small ko progress-log__note">
-            앞 단계 기록은 새로고침해서 보이지 않아요.
-          </li>
+          <li className="small ko progress-log__note">{messages.render.reattached}</li>
         )}
         {lines.map((line) => (
           <li key={line.key} className="small ko progress-log__line" data-status={line.status}>
@@ -52,14 +53,14 @@ function Progress({ progress }: { progress: RenderProgress }) {
         ))}
       </ol>
       {segments.length > 0 && (
-        <ol className="segment-timeline" aria-label="컷 타임라인">
+        <ol className="segment-timeline" aria-label={messages.render.timeline}>
           {segments.map((segment, index) => (
             <li
               key={index}
               className="label numeric segment-timeline__segment"
               style={{ flexGrow: segment.duration }}
               data-rendered={index < renderedCount ? 'true' : 'false'}
-              aria-label={`카메라 ${segment.cameraNumber}`}
+              aria-label={messages.camera.numbered(segment.cameraNumber)}
             >
               {segment.duration >= totalDuration * MIN_NUMBERED_SHARE && (
                 <span aria-hidden="true">{segment.cameraNumber}</span>
@@ -79,7 +80,7 @@ function Actions({ children }: { children: ReactNode }) {
 function CloseButton({ onClick }: { onClick: () => void }) {
   return (
     <button type="button" className="bk-btn bk-btn--outline bk-btn--sm" onClick={onClick}>
-      <span>닫기</span>
+      <span>{messages.common.close}</span>
     </button>
   )
 }
@@ -111,9 +112,7 @@ export function RenderPanel({ render }: { render: RenderController }) {
         {url && <video className="render-panel__video" src={url} controls />}
         <Actions>
           <p className="body ko render-panel__message">
-            {url || !path
-              ? RENDER_MESSAGES.done
-              : `${RENDER_MESSAGES.done} 서버의 ${path}에 저장했어요.`}
+            {url || !path ? RENDER_MESSAGES.done : messages.render.doneAt(path)}
           </p>
           {url && (
             <a
@@ -121,7 +120,7 @@ export function RenderPanel({ render }: { render: RenderController }) {
               href={url}
               download={outputFileName(view.output)}
             >
-              <span>내려받기</span>
+              <span>{messages.render.download}</span>
             </a>
           )}
           <CloseButton onClick={render.close} />
@@ -142,7 +141,7 @@ export function RenderPanel({ render }: { render: RenderController }) {
         <p className="body ko render-panel__message">{message}</p>
         {view.kind === 'waiting' && (
           <button type="button" className="bk-btn bk-btn--solid bk-btn--sm" onClick={render.resume}>
-            <span>이어서 만들기</span>
+            <span>{messages.render.resume}</span>
           </button>
         )}
         {(view.kind === 'running' || view.kind === 'waiting' || view.kind === 'resuming') && (
@@ -151,7 +150,7 @@ export function RenderPanel({ render }: { render: RenderController }) {
             className="bk-btn bk-btn--outline bk-btn--sm"
             onClick={render.cancel}
           >
-            <span>취소</span>
+            <span>{messages.common.cancel}</span>
           </button>
         )}
         {closable && <CloseButton onClick={render.close} />}

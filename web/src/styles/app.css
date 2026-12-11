@@ -15,7 +15,7 @@ input {
   color: inherit;
 }
 
-.ko {
+.ko:not(:lang(zh)) {
   word-break: keep-all;
 }
 
