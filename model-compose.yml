@@ -1,0 +1,1094 @@
+controller:
+  adapter:
+    type: http-server
+    port: ${env.PORT as integer | 8080}
+    base_path: /api
+    static:
+      - path: /.output
+        base_dir: ./.output
+
+workflows:
+  - id: render-crosscut
+    title: Crosscut
+    description: |
+      Turn several recordings of one performance, from links to any site
+      yt-dlp supports or from video files, into a single cross-cut video.
+      The cameras are aligned by their shared audio, the cut rotates
+      through the cameras every few bars, and each cut lands on the beat
+      where the next camera starts a zoom-in, a fast pan or a close-up,
+      or else on the beat that stands out most from its neighbors. When
+      the next camera shows the same person, the cut match cuts from the
+      previous face to that face and zooms out.
+      Give `focus_images` of one person's face to look for that person
+      first. Give `glow_intensity` to flash a short brightness pulse at
+      the start of each cut that lands on a camera event.
+    jobs:
+      - id: resolve-cameras
+        type: for-each
+        batch_size: 1
+        input: ${input.cameras as list}
+        do:
+          component: camera-resolver
+          input:
+            url: ${item.url}
+            path: ${item.path}
+          on_error:
+            output:
+              path: null
+
+      - id: check-failed-cameras
+        type: filter
+        input: ${jobs.resolve-cameras.output[*].path}
+        where:
+          all:
+            - input: ${item}
+              operator: neq
+              value: null
+            - input: ${item}
+              operator: neq
+              value: ""
+        depends_on: [ resolve-cameras ]
+
+      - id: embed-focus-person
+        component: person-embedder
+        input:
+          images: ${input.focus_images}
+
+      - id: plan-cuts
+        component: cut-planner
+        input:
+          videos: ${jobs.check-failed-cameras.output}
+          focus_embedding: ${jobs.embed-focus-person.output.embedding}
+          highlight_sensitivity: ${input.highlight_sensitivity as select/0.15,0.3,0.5,0.7 | 0.3}
+          min_bars: ${input.min_bars as integer | 2}
+          max_bars: ${input.max_bars as integer | 4}
+          target_width: ${input.width as integer | 1280}
+          target_height: ${input.height as integer | 720}
+        depends_on: [ check-failed-cameras, embed-focus-person ]
+
+      - id: render-cuts
+        component: cut-renderer
+        input:
+          plan: ${jobs.plan-cuts.output.plan}
+          transition_duration: ${input.transition_duration as select/0,0.3,0.6,1 | 0.6}
+          glow_intensity: ${input.glow_intensity as select/0,0.3,0.6,1 | 0}
+        depends_on: [ plan-cuts ]
+
+    output:
+      path: ${jobs.render-cuts.output.path}
+      url: ${jobs.render-cuts.output.url}
+
+  - id: detect-cut-plan
+    title: Detect Cross-Cut Plan
+    description: |
+      Sync camera recordings that already sit on disk piece by piece, so
+      cameras edited with skipped parts still line up, keep the span where
+      the cameras share the stage audio, and propose cross-cut segments
+      on the reference camera's beats, cutting where the next camera
+      starts a zoom-in, a fast pan or a close-up.
+    jobs:
+      - id: probe-sources
+        type: for-each
+        input: ${input.videos as file[];path}
+        do:
+          component: prober
+          input:
+            media: ${item}
+          output:
+            width: ${output.video_streams[0].width}
+            height: ${output.video_streams[0].height}
+            frame_rate: ${output.video_streams[0].frame_rate}
+
+      - id: sync-sources
+        component: source-synchronizer
+        depends_on: [ probe-sources ]
+        input:
+          videos: ${input.videos}
+          widths: ${jobs.probe-sources.output[*].width}
+          heights: ${jobs.probe-sources.output[*].height}
+          frame_rates: ${jobs.probe-sources.output[*].frame_rate}
+          target_width: ${input.target_width}
+          target_height: ${input.target_height}
+
+      - id: measure-camera-motion
+        component: camera-motion-meter
+        depends_on: [ sync-sources ]
+        input:
+          videos: ${input.videos}
+          tracks: ${jobs.sync-sources.output.tracks}
+          start_time: ${jobs.sync-sources.output.detect_start}
+          end_time: ${jobs.sync-sources.output.detect_end}
+
+      - id: locate-analysis-frames
+        component: analysis-frame-locator
+        depends_on: [ sync-sources ]
+        input:
+          videos: ${input.videos}
+          tracks: ${jobs.sync-sources.output.tracks}
+          start_time: ${jobs.sync-sources.output.detect_start}
+          end_time: ${jobs.sync-sources.output.detect_end}
+
+      - id: score-analysis-chunks
+        type: for-each
+        depends_on: [ locate-analysis-frames ]
+        input: ${jobs.locate-analysis-frames.output.targets}
+        do:
+          component: chunk-face-scorer
+          input:
+            video: ${item.video}
+            start_time: ${item.start_time}
+            end_time: ${item.end_time}
+            delay: ${item.delay}
+            focus_embedding: ${input.focus_embedding}
+          on_error:
+            output: null
+
+      - id: track-beats
+        component: beat-tracker
+        depends_on: [ sync-sources ]
+        input:
+          video: ${input.videos[0]}
+          start_time: ${jobs.sync-sources.output.detect_start}
+          end_time: ${jobs.sync-sources.output.detect_end}
+
+      - id: build-edit-plan
+        component: edit-planner
+        depends_on: [ track-beats, measure-camera-motion, score-analysis-chunks ]
+        input:
+          motion: ${jobs.measure-camera-motion.output.motion}
+          targets: ${jobs.locate-analysis-frames.output.targets}
+          scores: ${jobs.score-analysis-chunks.output}
+          sensitivity: ${input.highlight_sensitivity as number | 0.3}
+          beats: ${jobs.track-beats.output.beats}
+          beat_duration: ${jobs.track-beats.output.beat_duration}
+          start_time: ${jobs.sync-sources.output.detect_start}
+          end_time: ${jobs.sync-sources.output.detect_end}
+          min_bars: ${input.min_bars as integer | 2}
+          max_bars: ${input.max_bars as integer | 4}
+          frame_rate: ${jobs.sync-sources.output.frame_rate}
+          tracks: ${jobs.sync-sources.output.tracks}
+          videos: ${input.videos}
+          focus_embedding: ${input.focus_embedding}
+          target_width: ${jobs.sync-sources.output.target_width}
+          target_height: ${jobs.sync-sources.output.target_height}
+
+    output:
+      plan: ${jobs.build-edit-plan.output as json}
+
+  - id: render-cut-edit
+    title: Render Cross-Cut Edit
+    description: |
+      Render every segment of a `detect-cut-plan` plan, concatenate them
+      into the final cross-cut video, and lay the reference camera's audio
+      under the whole edit as one continuous soundtrack.
+    jobs:
+      - id: render-segments
+        type: for-each
+        batch_size: ${env.RENDER_BATCH_SIZE as integer | 4}
+        input: ${input.plan.segments}
+        do:
+          component: segment-renderer
+          input:
+            segment: ${item}
+            focus_embedding: ${input.plan.focus_embedding}
+            frame_rate: ${input.plan.frame_rate}
+            target_width: ${input.plan.target_width}
+            target_height: ${input.plan.target_height}
+            transition_duration: ${input.transition_duration as number | 0.6}
+            glow_intensity: ${input.glow_intensity as number | 0}
+
+      - id: concatenate-segments
+        component: segment-concatenator
+        depends_on: [ render-segments ]
+        input:
+          segments: ${jobs.render-segments.output[*].video}
+
+      - id: clip-soundtrack
+        component: clipper
+        input:
+          video: ${input.plan.soundtrack.source_video as video;path}
+          start_time: ${input.plan.soundtrack.start_time}
+          end_time: ${input.plan.soundtrack.end_time}
+
+      - id: lay-soundtrack
+        component: soundtrack-mixer
+        depends_on: [ concatenate-segments, clip-soundtrack ]
+        input:
+          video: ${jobs.concatenate-segments.output.path as video;path}
+          soundtrack: ${jobs.clip-soundtrack.output}
+
+      - id: publish
+        component: result-store
+        depends_on: [ lay-soundtrack ]
+        input:
+          path: ${context.task_id}.mp4
+          source: ${jobs.lay-soundtrack.output}
+
+    output:
+      path: .output/${jobs.publish.output.path}
+      url: /.output/${jobs.publish.output.path}
+
+  - id: resolve-link-defaults
+    title: Resolve Defaults from a Link
+    description: |
+      Resolve a camera's label and thumbnail from a link to any site
+      yt-dlp supports. Nothing is downloaded but the thumbnail, so it
+      returns without downloading the video.
+    jobs:
+      - id: read-metadata
+        component: metadata-reader
+        input:
+          url: ${input.url}
+        output:
+          title: ${output.title}
+          thumbnail: ${output.thumbnail | ${output.thumbnails[-1].url}}
+
+      - id: ingest-thumbnail
+        component: thumbnail-ingester
+        input:
+          image: ${jobs.read-metadata.output.thumbnail as image;url}
+        output: ${output}
+        on_error: ignore
+        depends_on: [ read-metadata ]
+
+    output:
+      label: ${jobs.read-metadata.output.title}
+      thumbnail: ${jobs.ingest-thumbnail.output}
+
+  - id: resolve-file-defaults
+    title: Resolve Defaults from a Video File
+    description: |
+      Keep an uploaded file on the server so rendering never uploads it
+      again, and take a thumbnail from the first second of a video unless
+      `with_thumbnail` is false.
+    jobs:
+      - id: check-format
+        type: filter
+        input: ${input.format as text | mp4}
+        output:
+          "?":
+            input: ${output}
+            operator: match
+            value: '[A-Za-z0-9]{1,8}\Z'
+            if_true: ${output}
+            if_false: mp4
+
+      - id: store-video
+        component: upload-store
+        input:
+          source: ${input.file}
+          format: ${jobs.check-format.output}
+        output:
+          path: uploads/${output.path}
+        depends_on: [ check-format ]
+
+      - id: check-thumbnail
+        type: if
+        input: ${input.with_thumbnail as boolean | true}
+        operator: eq
+        value: true
+        if_true: sample-frame
+        depends_on: [ store-video ]
+
+      - id: sample-frame
+        component: frame-sampler
+        input:
+          video: ${jobs.store-video.output.path}
+          start_time: 0.0
+          end_time: 1.0
+        output: ${output[0].image}
+        on_error: ignore
+
+      - id: ingest-thumbnail
+        component: thumbnail-ingester
+        input:
+          image: ${jobs.sample-frame.output}
+        output: ${output}
+        on_error: ignore
+        depends_on: [ sample-frame ]
+
+    output:
+      path: ${jobs.store-video.output.path}
+      thumbnail: ${jobs.ingest-thumbnail.output}
+
+  - id: resolve-camera
+    private: true
+    title: Resolve One Camera (internal)
+    description: |
+      Use an uploaded video as it is, or download a link, and return a
+      path the rest of the run can read.
+    jobs:
+      - id: check-source
+        type: if
+        input: ${input.path}
+        operator: neq
+        value: null
+        if_true: use-upload
+        if_false: download
+
+      - id: use-upload
+        type: filter
+        input: ${input.path}
+
+      - id: download
+        component: camera-downloader
+        input:
+          url: ${input.url}
+        output: ${output.path}
+
+    output:
+      path: ${jobs.download.output | ${jobs.use-upload.output}}
+
+  - id: download-camera
+    private: true
+    title: Download One Camera (internal)
+    description: |
+      Download one camera recording without a browser first. When the
+      download error asks for a signed-in session, open the link in a browser
+      window, wait for the user to sign in, and download again with only
+      the cookies for that link and the page the sign-in ends on.
+    jobs:
+      - id: download
+        component: video-downloader
+        action: download
+        input:
+          url: ${input.url}
+        on_error:
+          output:
+            error: ${error.message}
+
+      - id: check-download
+        type: if
+        input: ${jobs.download.output.error}
+        conditions:
+          - operator: eq
+            value: null
+            if_true: store
+          - operator: match
+            value: '(?is).*(--cookies|sign in|log in|logged.in|login|members.only|private video|age.restricted)'
+            if_true: download-with-session
+        otherwise: retry-download
+        depends_on: [ download ]
+
+      - id: store
+        component: upload-store
+        input:
+          source: ${jobs.download.output}
+        output:
+          path: uploads/${output.path}
+
+      - id: retry-download
+        type: pipeline
+        input:
+          url: ${input.url}
+        steps:
+          - component: video-downloader
+            action: download
+            input:
+              url: ${input.url}
+
+          - component: upload-store
+            input:
+              source: ${output}
+        output:
+          path: uploads/${output.path}
+
+      - id: download-with-session
+        component: session-downloader
+        input:
+          url: ${input.url}
+
+    output:
+      path: ${jobs.store.output.path | ${jobs.retry-download.output.path | ${jobs.download-with-session.output.path}}}
+
+  - id: download-camera-with-session
+    private: true
+    title: Download One Camera After Sign-In (internal)
+    description: |
+      Open a link in a browser window, wait for the user to sign in, and
+      download the recording with only the cookies for that link and the
+      page the sign-in ends on.
+    jobs:
+      - id: open-link
+        component: browser
+        action: navigate
+        input:
+          url: ${input.url}
+
+      - id: wait-for-sign-in
+        component: browser
+        action: get-current-url
+        interrupt:
+          before:
+            message: >
+              This link needs a signed-in session. Sign in to the site in
+              the browser window that just opened, then resume this task
+              to download with that session.
+        depends_on: [ open-link ]
+
+      - id: collect-cookies
+        component: browser
+        action: get-cookies
+        input:
+          urls: [ "${input.url}", "${jobs.wait-for-sign-in.output}" ]
+        depends_on: [ wait-for-sign-in ]
+
+      - id: download
+        component: video-downloader
+        action: download-with-cookies
+        input:
+          url: ${input.url}
+          cookies: ${jobs.collect-cookies.output}
+        depends_on: [ collect-cookies ]
+
+      - id: store
+        component: upload-store
+        input:
+          source: ${jobs.download.output}
+        depends_on: [ download ]
+
+    output:
+      path: uploads/${jobs.store.output.path}
+
+  - id: ingest-thumbnail
+    private: true
+    title: Ingest a Camera Thumbnail (internal)
+    description: |
+      Store a camera thumbnail and derive the URL the editor previews it
+      at.
+    jobs:
+      - id: resize
+        component: thumbnail-resizer
+        input:
+          image: ${input.image}
+        output: ${output}
+
+      - id: store
+        component: thumbnail-store
+        input:
+          source: ${jobs.resize.output}
+        output: ${output}
+        depends_on: [ resize ]
+
+    output:
+      path: .output/${jobs.store.output.path}
+      url: /.output/${jobs.store.output.path}
+
+  - id: score-chunk-faces
+    private: true
+    title: Score Faces in One Chunk (internal)
+    description: |
+      Sample one chunk of one camera at 4 fps, find the faces on each
+      frame, and score each frame from its face's size, frontality and
+      sharpness. Only the times and scores leave the chunk, so its frames
+      are dropped as soon as they are scored.
+    jobs:
+      - id: sample-frames
+        component: chunk-frame-sampler
+        input:
+          video: ${input.video}
+          start_time: ${input.start_time}
+          end_time: ${input.end_time}
+
+      - id: check-frames
+        type: if
+        input: ${jobs.sample-frames.output}
+        operator: neq
+        value: []
+        if_true: detect-faces
+        depends_on: [ sample-frames ]
+
+      - id: detect-faces
+        component: face-analyzer
+        input:
+          image: ${jobs.sample-frames.output as image[];path}
+        on_error:
+          output: null
+
+      - id: detect-faces-per-frame
+        type: for-each
+        input:
+          "?":
+            input: ${jobs.detect-faces.output}
+            operator: eq
+            value: null
+            if_true: ${jobs.sample-frames.output}
+            if_false: []
+        do:
+          component: face-analyzer
+          input:
+            image: ${item as image;path}
+          on_error:
+            output: null
+        depends_on: [ detect-faces ]
+
+      - id: score-frames
+        component: frame-scorer
+        depends_on: [ [ detect-faces-per-frame, check-frames ] ]
+        input:
+          frames: ${jobs.sample-frames.output}
+          detections: ${jobs.detect-faces.output | ${jobs.detect-faces-per-frame.output}}
+          start_time: ${input.start_time}
+          end_time: ${input.end_time}
+          delay: ${input.delay}
+          focus_embedding: ${input.focus_embedding}
+
+    output: ${jobs.score-frames.output}
+
+  - id: render-segment
+    private: true
+    title: Render One Segment (internal)
+    description: |
+      Cut one segment out of its own camera, fill it to the shared output
+      size, and match cut from the previous segment. The segment starts
+      cropped so its face sits where the previous segment's last face was,
+      at the same size, then zooms out to the full frame while following
+      the face to where it is on the frame the zoom ends. A segment with no
+      face on either side of the cut starts at the full frame. An event
+      segment with a `glow_intensity` starts with a short brightness pulse
+      that fades out. The whole segment is encoded in one ffmpeg pass with
+      exactly its planned frame count.
+    jobs:
+      - id: locate-face-frames
+        component: face-frame-locator
+        input:
+          segment: ${input.segment}
+          frame_rate: ${input.frame_rate}
+          transition_duration: ${input.transition_duration as number | 0.6}
+
+      - id: sample-face-frames
+        type: for-each
+        depends_on: [ locate-face-frames ]
+        input: ${jobs.locate-face-frames.output.targets}
+        do:
+          component: frame-sampler
+          input:
+            video: ${item.video}
+            start_time: ${item.start_time}
+            end_time: ${item.end_time}
+          output: ${output[0].image}
+          on_error:
+            output: null
+
+      - id: resize-face-frames
+        type: for-each
+        depends_on: [ sample-face-frames ]
+        input: ${jobs.sample-face-frames.output}
+        do:
+          component: frame-resizer
+          input:
+            image: ${item}
+            width: ${input.target_width}
+            height: ${input.target_height}
+          on_error:
+            output: null
+
+      - id: detect-faces
+        type: for-each
+        depends_on: [ resize-face-frames ]
+        input: ${jobs.resize-face-frames.output}
+        do:
+          component: face-embedder
+          input:
+            image: ${item}
+            max_detection_count: 10
+          on_error:
+            output: null
+
+      - id: plan-zoom
+        component: zoom-planner
+        depends_on: [ detect-faces ]
+        input:
+          detections: ${jobs.detect-faces.output}
+          focus_embedding: ${input.focus_embedding}
+          transition_frames: ${jobs.locate-face-frames.output.transition_frames}
+          is_first: ${input.segment.is_first}
+          is_event: ${input.segment.is_event}
+          frame_count: ${input.segment.frame_count}
+          frame_rate: ${input.frame_rate}
+          target_width: ${input.target_width}
+          target_height: ${input.target_height}
+          glow_intensity: ${input.glow_intensity as number | 0}
+
+      - id: encode-segment
+        component: segment-encoder
+        depends_on: [ plan-zoom ]
+        input:
+          video: ${input.segment.source_video}
+          start_time: ${input.segment.start_time}
+          frame_count: ${input.segment.frame_count}
+          filter: ${jobs.plan-zoom.output.filter}
+          path: ${jobs.plan-zoom.output.path}
+
+    output:
+      video: ${jobs.plan-zoom.output.path}
+
+  - id: embed-person
+    private: true
+    title: Embed One Person (internal)
+    description: |
+      Embed the face in each reference image of one person and average
+      them into one normalized embedding the render follows. No images
+      give no embedding.
+    jobs:
+      - id: collect-images
+        type: filter
+        input: ${input.images as list | []}
+
+      - id: check-images
+        type: if
+        input: ${jobs.collect-images.output}
+        operator: neq
+        value: []
+        if_true: embed-images
+        depends_on: [ collect-images ]
+
+      - id: embed-images
+        type: for-each
+        input: ${jobs.collect-images.output}
+        do:
+          component: face-embedder
+          input:
+            image: ${item as image;path}
+          on_error:
+            output: null
+
+      - id: collect-embeddings
+        type: filter
+        depends_on: [ embed-images ]
+        input: ${jobs.embed-images.output}
+        where:
+          input: ${item.faces[0]}
+          operator: neq
+          value: null
+        output: ${output[*].faces[0].embedding}
+
+      - id: average-embeddings
+        type: pipeline
+        depends_on: [ collect-embeddings ]
+        steps:
+          - component: embedding-processor
+            action: mean
+            input:
+              vectors: ${jobs.collect-embeddings.output}
+
+          - component: embedding-processor
+            action: normalize
+            input:
+              vector: ${output}
+
+    output:
+      embedding: ${jobs.average-embeddings.output}
+
+components:
+  - id: web
+    type: http-server
+    port: ${env.WEB_PORT as integer | 5173}
+    manage:
+      working_dir: web
+      env:
+        PORT: ${env.PORT as string | 8080}
+      scripts:
+        install: [ "${env.NPM | npm}", install ]
+        start: [ "${env.NPM | npm}", run, dev, --, --port, "${env.WEB_PORT | 5173}", --strictPort ]
+
+  - id: cut-planner
+    type: workflow
+    action:
+      workflow: detect-cut-plan
+      input:
+        videos: ${input.videos}
+        focus_embedding: ${input.focus_embedding}
+        highlight_sensitivity: ${input.highlight_sensitivity}
+        min_bars: ${input.min_bars}
+        max_bars: ${input.max_bars}
+        target_width: ${input.target_width}
+        target_height: ${input.target_height}
+
+  - id: cut-renderer
+    type: workflow
+    action:
+      workflow: render-cut-edit
+      input:
+        plan: ${input.plan}
+        transition_duration: ${input.transition_duration}
+        glow_intensity: ${input.glow_intensity}
+
+  - id: camera-resolver
+    type: workflow
+    action:
+      workflow: resolve-camera
+      input:
+        url: ${input.url}
+        path: ${input.path}
+
+  - id: camera-downloader
+    type: workflow
+    action:
+      workflow: download-camera
+      input:
+        url: ${input.url}
+
+  - id: session-downloader
+    type: workflow
+    action:
+      workflow: download-camera-with-session
+      input:
+        url: ${input.url}
+
+  - id: thumbnail-ingester
+    type: workflow
+    action:
+      workflow: ingest-thumbnail
+      input:
+        image: ${input.image}
+
+  - id: person-embedder
+    type: workflow
+    action:
+      workflow: embed-person
+      input:
+        images: ${input.images}
+
+  - id: chunk-face-scorer
+    type: workflow
+    action:
+      workflow: score-chunk-faces
+      input:
+        video: ${input.video}
+        start_time: ${input.start_time}
+        end_time: ${input.end_time}
+        delay: ${input.delay}
+        focus_embedding: ${input.focus_embedding}
+
+  - id: segment-renderer
+    type: workflow
+    action:
+      workflow: render-segment
+      input:
+        segment: ${input.segment}
+        focus_embedding: ${input.focus_embedding}
+        frame_rate: ${input.frame_rate}
+        target_width: ${input.target_width}
+        target_height: ${input.target_height}
+        transition_duration: ${input.transition_duration}
+        glow_intensity: ${input.glow_intensity}
+
+  - id: browser
+    type: web-browser
+    driver: playwright
+    browser: chromium
+    channel: ${env.BROWSER_CHANNEL | chrome}
+    headless: false
+    persistent_dir: ${env.BROWSER_PERSISTENT_DIR | ""}
+    args: [ --disable-blink-features=AutomationControlled ]
+    actions:
+      - id: navigate
+        method: navigate
+        url: ${input.url}
+        wait_until: domcontentloaded
+
+      - id: get-current-url
+        method: evaluate
+        expression: location.href
+
+      - id: get-cookies
+        method: get-cookies
+        urls: ${input.urls}
+
+  - id: video-downloader
+    type: media-downloader
+    driver: ytdlp
+    actions:
+      - id: download
+        url: ${input.url}
+        format:
+          media: video
+          container: mp4
+
+      - id: download-with-cookies
+        url: ${input.url}
+        format:
+          media: video
+          container: mp4
+        cookies: ${input.cookies}
+
+  - id: metadata-reader
+    type: shell
+    action:
+      command:
+        - ${env.PYTHON | python}
+        - -B
+        - scripts/run_checked.py
+        - ${env.PYTHON | python}
+        - -m
+        - yt_dlp
+        - --dump-single-json
+        - --no-playlist
+        - --ignore-no-formats-error
+        - --no-warnings
+        - --
+        - ${input.url}
+      env:
+        PYTHONUTF8: "1"
+      output: ${result.stdout as json}
+
+  - id: upload-store
+    type: file-store
+    driver: local
+    base_path: ./uploads
+    action:
+      method: put
+      path: ${context.run_id}.${input.format | mp4}
+      source: ${input.source}
+
+  - id: prober
+    type: media-inspector
+    driver: ffmpeg
+    action:
+      media: ${input.media as file}
+      return_raw: false
+
+  - id: frame-sampler
+    type: video-frame-extractor
+    driver: ffmpeg
+    action:
+      video: ${input.video as file;path}
+      start_time: ${input.start_time as number}
+      end_time: ${input.end_time as number}
+      frame_interval: 5
+      streaming: false
+
+  - id: frame-resizer
+    type: image-processor
+    driver: native
+    action:
+      method: resize
+      image: ${input.image as image}
+      width: ${input.width as integer}
+      height: ${input.height as integer}
+      scale_mode: fill
+
+  - id: face-embedder
+    type: model
+    task: face-embedding
+    driver: custom
+    family: insightface
+    device: ${env.INSIGHTFACE_DEVICE | cuda}
+    max_concurrent_count: ${env.INSIGHTFACE_MAX_CONCURRENT_COUNT as integer | 1}
+    model:
+      provider: local
+      url: https://github.com/deepinsight/insightface/releases/download/v0.7/antelopev2.zip
+      bundled: true
+    action:
+      image: ${input.image as image}
+      max_detection_count: ${input.max_detection_count as integer | 1}
+      params:
+        detection_size: [ 1280, 1280 ]
+
+  - id: face-analyzer
+    type: model
+    task: face-embedding
+    driver: custom
+    family: insightface
+    device: ${env.INSIGHTFACE_DEVICE | cuda}
+    preload: false
+    max_concurrent_count: ${env.INSIGHTFACE_MAX_CONCURRENT_COUNT as integer | 1}
+    model:
+      provider: local
+      url: https://github.com/deepinsight/insightface/releases/download/v0.7/antelopev2.zip
+      bundled: true
+    action:
+      image: ${input.image as image}
+      max_detection_count: 10
+      return_landmarks: true
+      params:
+        detection_size: [ 640, 640 ]
+
+  - id: embedding-processor
+    type: vector-processor
+    driver: native
+    actions:
+      - id: mean
+        method: mean
+        vectors: ${input.vectors}
+
+      - id: normalize
+        method: normalize
+        vector: ${input.vector}
+
+  - id: clipper
+    type: video-clipper
+    driver: ffmpeg
+    action:
+      video: ${input.video as video}
+      span:
+        start_time: ${input.start_time}
+        end_time: ${input.end_time}
+      precision: accurate
+
+  - id: source-synchronizer
+    type: shell
+    action:
+      command: [ "${env.PYTHON | python}", -B, scripts/sync_sources.py ]
+      env:
+        PYTHONUTF8: "1"
+      stdin: ${input as text}
+      output: ${result.stdout as json}
+
+  - id: camera-motion-meter
+    type: shell
+    action:
+      command: [ "${env.PYTHON | python}", -B, scripts/measure_camera_motion.py ]
+      env:
+        PYTHONUTF8: "1"
+      stdin: ${input as text}
+      output: ${result.stdout as json}
+
+  - id: beat-tracker
+    type: shell
+    action:
+      command: [ "${env.PYTHON | python}", -B, scripts/track_beats.py ]
+      env:
+        PYTHONUTF8: "1"
+      stdin: ${input as text}
+      output: ${result.stdout as json}
+
+  - id: chunk-frame-sampler
+    type: shell
+    action:
+      command: [ "${env.PYTHON | python}", -B, scripts/sample_frames.py ]
+      env:
+        PYTHONUTF8: "1"
+      stdin: ${input as text}
+      output: ${result.stdout as json}
+
+  - id: frame-scorer
+    type: shell
+    action:
+      command: [ "${env.PYTHON | python}", -B, scripts/score_frames.py ]
+      env:
+        PYTHONUTF8: "1"
+      stdin: ${input as text}
+      output: ${result.stdout as json}
+
+  - id: edit-planner
+    type: shell
+    action:
+      command: [ "${env.PYTHON | python}", -B, scripts/build_edit_plan.py ]
+      env:
+        PYTHONUTF8: "1"
+      stdin: ${input as text}
+      output: ${result.stdout as json}
+
+  - id: analysis-frame-locator
+    type: shell
+    action:
+      command: [ "${env.PYTHON | python}", -B, scripts/locate_analysis_frames.py ]
+      env:
+        PYTHONUTF8: "1"
+      stdin: ${input as text}
+      output: ${result.stdout as json}
+
+  - id: face-frame-locator
+    type: shell
+    action:
+      command: [ "${env.PYTHON | python}", -B, scripts/locate_face_frames.py ]
+      env:
+        PYTHONUTF8: "1"
+      stdin: ${input as text}
+      output: ${result.stdout as json}
+
+  - id: zoom-planner
+    type: shell
+    action:
+      command: [ "${env.PYTHON | python}", -B, scripts/plan_zoom.py ]
+      env:
+        PYTHONUTF8: "1"
+      stdin: ${input as text}
+      output: ${result.stdout as json}
+
+  - id: segment-encoder
+    type: shell
+    action:
+      command:
+        - ${env.PYTHON | python}
+        - -B
+        - scripts/run_checked.py
+        - ffmpeg
+        - -v
+        - error
+        - -y
+        - -ss
+        - ${input.start_time as string}
+        - -i
+        - ${input.video as string}
+        - -frames:v
+        - ${input.frame_count as string}
+        - -vf
+        - ${input.filter as string}
+        - -an
+        - -c:v
+        - libx264
+        - -preset
+        - ultrafast
+        - -crf
+        - "18"
+        - -pix_fmt
+        - yuv420p
+        - ${input.path as string}
+      env:
+        PYTHONUTF8: "1"
+      output: ${result.stdout as json}
+
+  - id: segment-concatenator
+    type: shell
+    action:
+      command: [ "${env.PYTHON | python}", -B, scripts/concatenate_segments.py ]
+      env:
+        PYTHONUTF8: "1"
+      stdin: ${input.segments as text}
+      output: ${result.stdout as json}
+
+  - id: soundtrack-mixer
+    type: video-mixer
+    driver: ffmpeg
+    action:
+      method: overlay
+      video: ${input.video}
+      overlay: ${input.soundtrack}
+      placement:
+        width: 2
+        height: 2
+        opacity: 0.0
+      audio_mode: overlay
+      duration_mode: base
+
+  - id: thumbnail-resizer
+    type: image-processor
+    driver: native
+    action:
+      method: resize
+      image: ${input.image}
+      width: 640
+      height: 640
+      scale_mode: fit
+      output: ${result as image/webp}
+
+  - id: thumbnail-store
+    type: file-store
+    driver: local
+    base_path: ./.output
+    action:
+      method: put
+      path: ${context.run_id}.webp
+      source: ${input.source}
+
+  - id: result-store
+    type: file-store
+    driver: local
+    base_path: ./.output
+    action:
+      method: put
+      path: ${input.path}
+      source: ${input.source}

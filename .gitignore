@@ -1,0 +1,8 @@
+.output/*
+!.output/.gitkeep
+uploads/
+.cache/
+.venv/
+.env
+node_modules/
+web/dist/
