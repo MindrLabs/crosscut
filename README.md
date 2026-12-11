@@ -4,13 +4,6 @@
 
 A model-compose workflow and browser editor that cut several recordings of one performance into a single cross-cut video. Each camera is a link to any site yt-dlp supports, or a video file you upload. Cameras take turns on the beat of the song.
 
-| Situation | Cut |
-| --- | --- |
-| When the next camera starts a zoom-in, a fast pan or a close-up on a beat | The cut lands on that beat. |
-| When there is no such beat | The cut lands on the beat that stands out most from the beats around it. |
-| When the next camera shows the same person as the previous one | The shot starts on that face where the previous face was and zooms out. |
-| When it doesn't | The shot cuts straight to the full frame. |
-
 ## Dependencies
 
 | Dependency | Version |
@@ -81,7 +74,7 @@ curl -X POST http://localhost:8080/api/workflows/runs \
 | Variable | Description | Default |
 | :---: | --- | :---: |
 | `PYTHON` | The Python that reads link details and runs the scripts that sync, analyze and render the cameras. On Windows `python` resolves to the base install even when started with `uv run`, so put `PYTHON=./.venv/Scripts/python.exe` in `.env`. | `python` |
-| `RENDER_BATCH_SIZE` | How many segments render at once. Each segment runs its own ffmpeg re-encode, so the CPU is the first limit you hit when you raise it. | `4` |
+| `RENDER_BATCH_SIZE` | How many segments render at once. Each segment runs its own ffmpeg re-encode, so the CPU and memory are the first limits you hit when you raise it. | `2` |
 | `INSIGHTFACE_DEVICE` | The device face detection runs on. Set `cpu` to keep it off the GPU, which also slows down the video analysis that plans the cuts. | `cuda` |
 | `INSIGHTFACE_MAX_CONCURRENT_COUNT` | How many face detection requests run at once. Video analysis uses one model, rendering and `focus_images` embedding use another, and the limit applies to each. `0` means no limit. | `1` |
 | `BROWSER_CHANNEL` | The browser opened for sign-in. | `chrome` |
@@ -96,5 +89,6 @@ curl -X POST http://localhost:8080/api/workflows/runs \
 - The workflow aligns cameras by their recorded audio, so the first camera that downloads or opens is the sync reference. Its audio supplies the beats and the soundtrack of the finished video.
 - The workflow realigns a video with sections cut out one section at a time and leaves a camera out wherever its sound does not match the first camera. When live vocals differ, as they often do between stages on different days, fewer sections match and some cameras may show up less.
 - Cameras with different frame rates and resolutions render at the first camera's frame rate and the output size.
-- Downloaded and uploaded videos pile up in `uploads/`, render leftovers in `.cache/`, and finished videos and thumbnails in `.output/`, so delete what you no longer need yourself.
+- A camera video whose long side exceeds 1920 pixels gets a copy with its long side scaled down to 1920 pixels in the original's folder before analysis, made once and used from then on. For an 8K video this takes a few minutes.
+- Downloaded and uploaded videos pile up in `uploads/`, render leftovers in `.cache/`, and finished videos and thumbnails in `output/`, so delete what you no longer need yourself.
 - Over HTTP with `output_only` on, a link that needs a signed-in session pauses the task and returns a `202` response with its `task_id`. Sign in, then resume it by sending `{}` to `POST /api/tasks/<task_id>/resume`.

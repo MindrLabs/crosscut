@@ -118,7 +118,7 @@ export function RenderControls({ render }: { render: RenderController }) {
       />
       <button
         type="button"
-        className="bk-btn bk-btn--signal bk-btn--lg bk-signal-yellow render-controls__start"
+        className="bk-btn bk-btn--signal bk-btn--md bk-signal-yellow render-controls__start"
         disabled={busy}
         onClick={() => {
           const input = prepareRender()
@@ -147,7 +147,7 @@ function Workspace({ api }: { api: Api }) {
   return (
     <div className="ledger">
       <aside className="ledger__list" aria-label="영상 구성">
-        <div className="brand">Crosscut</div>
+        <div className="heading brand">Crosscut</div>
         <CameraList />
         <FocusRow />
         <RenderControls render={render} />

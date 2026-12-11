@@ -23,7 +23,7 @@ function FocusImages() {
   return (
     <div className="focus-images">
       <div className="focus-images__head">
-        <h2 className="heading ko focus-images__title">얼굴 사진</h2>
+        <h2 className="title ko focus-images__title">얼굴 사진</h2>
         <p className="small ko focus-images__hint">
           한 사람만 나온 정면 사진 2–3장이 가장 정확해요.
         </p>
@@ -96,7 +96,7 @@ export function FocusEditor() {
   return (
     <>
       <div className="editor-head">
-        <h1 className="display-l ko editor-head__title">따라갈 사람</h1>
+        <h1 className="heading ko editor-head__title">따라갈 사람</h1>
       </div>
       <div className="focus-mode" role="radiogroup" aria-label="따라갈 방식">
         {MODE_OPTIONS.map((option) => (

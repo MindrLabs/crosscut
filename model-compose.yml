@@ -4,24 +4,40 @@ controller:
     port: ${env.PORT as integer | 8080}
     base_path: /api
     static:
-      - path: /.output
-        base_dir: ./.output
+      - path: /output
+        base_dir: ./output
 
 workflows:
   - id: render-crosscut
     title: Crosscut
-    description: |
-      Turn several recordings of one performance, from links to any site
-      yt-dlp supports or from video files, into a single cross-cut video.
-      The cameras are aligned by their shared audio, the cut rotates
-      through the cameras every few bars, and each cut lands on the beat
-      where the next camera starts a zoom-in, a fast pan or a close-up,
-      or else on the beat that stands out most from its neighbors. When
-      the next camera shows the same person, the cut match cuts from the
-      previous face to that face and zooms out.
-      Give `focus_images` of one person's face to look for that person
-      first. Give `glow_intensity` to flash a short brightness pulse at
-      the start of each cut that lands on a camera event.
+    description: Cut several recordings of one performance into one cross-cut video that switches cameras on the beat.
+    jobs:
+      - id: plan
+        component: crosscut-planner
+        input:
+          cameras: ${input.cameras}
+          focus_images: ${input.focus_images}
+          highlight_sensitivity: ${input.highlight_sensitivity}
+          min_bars: ${input.min_bars}
+          max_bars: ${input.max_bars}
+          width: ${input.width}
+          height: ${input.height}
+
+      - id: render-cuts
+        component: cut-renderer
+        input:
+          plan: ${jobs.plan.output.plan}
+          transition_duration: ${input.transition_duration as select/0,0.3,0.6,1 | 0.6}
+          glow_intensity: ${input.glow_intensity as select/0,0.3,0.6,1 | 0}
+        depends_on: [ plan ]
+
+    output:
+      path: ${jobs.render-cuts.output.path}
+      url: ${jobs.render-cuts.output.url}
+
+  - id: plan-crosscut
+    title: Plan Crosscut
+    description: Prepare the camera videos and plan cross-cut segments on the beat without rendering them.
     jobs:
       - id: resolve-cameras
         type: for-each
@@ -49,6 +65,17 @@ workflows:
               value: ""
         depends_on: [ resolve-cameras ]
 
+      - id: fit-cameras
+        type: for-each
+        batch_size: 1
+        input: ${jobs.check-failed-cameras.output}
+        do:
+          component: video-fitter
+          input:
+            path: ${item}
+          output: ${output.path}
+        depends_on: [ check-failed-cameras ]
+
       - id: embed-focus-person
         component: person-embedder
         input:
@@ -57,35 +84,22 @@ workflows:
       - id: plan-cuts
         component: cut-planner
         input:
-          videos: ${jobs.check-failed-cameras.output}
+          videos: ${jobs.fit-cameras.output}
           focus_embedding: ${jobs.embed-focus-person.output.embedding}
           highlight_sensitivity: ${input.highlight_sensitivity as select/0.15,0.3,0.5,0.7 | 0.3}
           min_bars: ${input.min_bars as integer | 2}
           max_bars: ${input.max_bars as integer | 4}
           target_width: ${input.width as integer | 1280}
           target_height: ${input.height as integer | 720}
-        depends_on: [ check-failed-cameras, embed-focus-person ]
-
-      - id: render-cuts
-        component: cut-renderer
-        input:
-          plan: ${jobs.plan-cuts.output.plan}
-          transition_duration: ${input.transition_duration as select/0,0.3,0.6,1 | 0.6}
-          glow_intensity: ${input.glow_intensity as select/0,0.3,0.6,1 | 0}
-        depends_on: [ plan-cuts ]
+        depends_on: [ fit-cameras, embed-focus-person ]
 
     output:
-      path: ${jobs.render-cuts.output.path}
-      url: ${jobs.render-cuts.output.url}
+      plan: ${jobs.plan-cuts.output.plan}
+      cameras: ${jobs.resolve-cameras.output[*].path}
 
   - id: detect-cut-plan
     title: Detect Cross-Cut Plan
-    description: |
-      Sync camera recordings that already sit on disk piece by piece, so
-      cameras edited with skipped parts still line up, keep the span where
-      the cameras share the stage audio, and propose cross-cut segments
-      on the reference camera's beats, cutting where the next camera
-      starts a zoom-in, a fast pan or a close-up.
+    description: Sync camera recordings on disk and plan cross-cut segments on the reference camera's beats.
     jobs:
       - id: probe-sources
         type: for-each
@@ -177,14 +191,11 @@ workflows:
 
   - id: render-cut-edit
     title: Render Cross-Cut Edit
-    description: |
-      Render every segment of a `detect-cut-plan` plan, concatenate them
-      into the final cross-cut video, and lay the reference camera's audio
-      under the whole edit as one continuous soundtrack.
+    description: Render a cut plan into one cross-cut video under the reference camera's audio.
     jobs:
       - id: render-segments
         type: for-each
-        batch_size: ${env.RENDER_BATCH_SIZE as integer | 4}
+        batch_size: ${env.RENDER_BATCH_SIZE as integer | 2}
         input: ${input.plan.segments}
         do:
           component: segment-renderer
@@ -225,15 +236,12 @@ workflows:
           source: ${jobs.lay-soundtrack.output}
 
     output:
-      path: .output/${jobs.publish.output.path}
-      url: /.output/${jobs.publish.output.path}
+      path: output/${jobs.publish.output.path}
+      url: /output/${jobs.publish.output.path}
 
   - id: resolve-link-defaults
     title: Resolve Defaults from a Link
-    description: |
-      Resolve a camera's label and thumbnail from a link to any site
-      yt-dlp supports. Nothing is downloaded but the thumbnail, so it
-      returns without downloading the video.
+    description: Read a camera's label and thumbnail from a link without downloading its video.
     jobs:
       - id: read-metadata
         component: metadata-reader
@@ -257,10 +265,7 @@ workflows:
 
   - id: resolve-file-defaults
     title: Resolve Defaults from a Video File
-    description: |
-      Keep an uploaded file on the server so rendering never uploads it
-      again, and take a thumbnail from the first second of a video unless
-      `with_thumbnail` is false.
+    description: Keep an uploaded video on the server and optionally take a thumbnail.
     jobs:
       - id: check-format
         type: filter
@@ -313,10 +318,7 @@ workflows:
 
   - id: resolve-camera
     private: true
-    title: Resolve One Camera (internal)
-    description: |
-      Use an uploaded video as it is, or download a link, and return a
-      path the rest of the run can read.
+    description: Return a video path from an uploaded file or a downloaded link.
     jobs:
       - id: check-source
         type: if
@@ -341,12 +343,7 @@ workflows:
 
   - id: download-camera
     private: true
-    title: Download One Camera (internal)
-    description: |
-      Download one camera recording without a browser first. When the
-      download error asks for a signed-in session, open the link in a browser
-      window, wait for the user to sign in, and download again with only
-      the cookies for that link and the page the sign-in ends on.
+    description: Download a link's video and ask the user to sign in when the site needs it.
     jobs:
       - id: download
         component: video-downloader
@@ -403,11 +400,7 @@ workflows:
 
   - id: download-camera-with-session
     private: true
-    title: Download One Camera After Sign-In (internal)
-    description: |
-      Open a link in a browser window, wait for the user to sign in, and
-      download the recording with only the cookies for that link and the
-      page the sign-in ends on.
+    description: Download a link's video with the cookies from a browser sign-in.
     jobs:
       - id: open-link
         component: browser
@@ -452,10 +445,7 @@ workflows:
 
   - id: ingest-thumbnail
     private: true
-    title: Ingest a Camera Thumbnail (internal)
-    description: |
-      Store a camera thumbnail and derive the URL the editor previews it
-      at.
+    description: Store a camera thumbnail for the editor preview.
     jobs:
       - id: resize
         component: thumbnail-resizer
@@ -471,17 +461,12 @@ workflows:
         depends_on: [ resize ]
 
     output:
-      path: .output/${jobs.store.output.path}
-      url: /.output/${jobs.store.output.path}
+      path: output/${jobs.store.output.path}
+      url: /output/${jobs.store.output.path}
 
   - id: score-chunk-faces
     private: true
-    title: Score Faces in One Chunk (internal)
-    description: |
-      Sample one chunk of one camera at 4 fps, find the faces on each
-      frame, and score each frame from its face's size, frontality and
-      sharpness. Only the times and scores leave the chunk, so its frames
-      are dropped as soon as they are scored.
+    description: Score the faces in one chunk of one camera by size, frontality and sharpness.
     jobs:
       - id: sample-frames
         component: chunk-frame-sampler
@@ -537,17 +522,7 @@ workflows:
 
   - id: render-segment
     private: true
-    title: Render One Segment (internal)
-    description: |
-      Cut one segment out of its own camera, fill it to the shared output
-      size, and match cut from the previous segment. The segment starts
-      cropped so its face sits where the previous segment's last face was,
-      at the same size, then zooms out to the full frame while following
-      the face to where it is on the frame the zoom ends. A segment with no
-      face on either side of the cut starts at the full frame. An event
-      segment with a `glow_intensity` starts with a short brightness pulse
-      that fades out. The whole segment is encoded in one ffmpeg pass with
-      exactly its planned frame count.
+    description: Render one segment, zooming out from the previous face if any.
     jobs:
       - id: locate-face-frames
         component: face-frame-locator
@@ -625,11 +600,7 @@ workflows:
 
   - id: embed-person
     private: true
-    title: Embed One Person (internal)
-    description: |
-      Embed the face in each reference image of one person and average
-      them into one normalized embedding the render follows. No images
-      give no embedding.
+    description: Average one person's reference faces into one normalized embedding.
     jobs:
       - id: collect-images
         type: filter
@@ -691,6 +662,19 @@ components:
       scripts:
         install: [ "${env.NPM | npm}", install ]
         start: [ "${env.NPM | npm}", run, dev, --, --port, "${env.WEB_PORT | 5173}", --strictPort ]
+
+  - id: crosscut-planner
+    type: workflow
+    action:
+      workflow: plan-crosscut
+      input:
+        cameras: ${input.cameras}
+        focus_images: ${input.focus_images}
+        highlight_sensitivity: ${input.highlight_sensitivity}
+        min_bars: ${input.min_bars}
+        max_bars: ${input.max_bars}
+        width: ${input.width}
+        height: ${input.height}
 
   - id: cut-planner
     type: workflow
@@ -999,6 +983,15 @@ components:
       stdin: ${input as text}
       output: ${result.stdout as json}
 
+  - id: video-fitter
+    type: shell
+    action:
+      command: [ "${env.PYTHON | python}", -B, scripts/fit_video.py ]
+      env:
+        PYTHONUTF8: "1"
+      stdin: ${input as text}
+      output: ${result.stdout as json}
+
   - id: zoom-planner
     type: shell
     action:
@@ -1078,7 +1071,7 @@ components:
   - id: thumbnail-store
     type: file-store
     driver: local
-    base_path: ./.output
+    base_path: ./output
     action:
       method: put
       path: ${context.run_id}.webp
@@ -1087,7 +1080,7 @@ components:
   - id: result-store
     type: file-store
     driver: local
-    base_path: ./.output
+    base_path: ./output
     action:
       method: put
       path: ${input.path}

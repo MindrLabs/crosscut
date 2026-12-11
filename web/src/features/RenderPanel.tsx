@@ -1,7 +1,76 @@
-import type { ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 
 import { RENDER_MESSAGES, outputFileName, type RenderController } from './useRender.ts'
+import { progressLabel, type ProgressLine, type RenderProgress } from '../lib/progress.ts'
 import { useStore } from '../store/useStore.ts'
+
+const MIN_NUMBERED_SHARE = 0.04
+
+const STATUS_MARKS: Record<ProgressLine['status'], string> = {
+  running: '…',
+  done: '✓',
+  failed: '✗',
+}
+
+function elapsedText(seconds: number): string {
+  const total = Math.max(1, Math.round(seconds))
+  const minutes = Math.floor(total / 60)
+
+  return minutes ? `${minutes}분 ${total % 60}초` : `${total}초`
+}
+
+function Progress({ progress }: { progress: RenderProgress }) {
+  const log = useRef<HTMLOListElement>(null)
+  const { lines, segments, renderedCount, reattached } = progress
+  const totalDuration = segments.reduce((total, segment) => total + segment.duration, 0)
+
+  useEffect(() => {
+    if (log.current) log.current.scrollTop = log.current.scrollHeight
+  }, [lines])
+
+  if (!lines.length && !segments.length && !reattached) return null
+
+  return (
+    <div className="render-progress" aria-live="off">
+      <ol className="progress-log" ref={log}>
+        {reattached && (
+          <li className="small ko progress-log__note">
+            앞 단계 기록은 새로고침해서 보이지 않아요.
+          </li>
+        )}
+        {lines.map((line) => (
+          <li key={line.key} className="small ko progress-log__line" data-status={line.status}>
+            <span className="progress-log__mark" aria-hidden="true">
+              {STATUS_MARKS[line.status]}
+            </span>
+            <span className="numeric">{progressLabel(progress, line)}</span>
+            {line.status === 'done' && line.elapsed != null && (
+              <span className="numeric progress-log__time">{elapsedText(line.elapsed)}</span>
+            )}
+            {line.error && <span className="progress-log__error">{line.error}</span>}
+          </li>
+        ))}
+      </ol>
+      {segments.length > 0 && (
+        <ol className="segment-timeline" aria-label="컷 타임라인">
+          {segments.map((segment, index) => (
+            <li
+              key={index}
+              className="label numeric segment-timeline__segment"
+              style={{ flexGrow: segment.duration }}
+              data-rendered={index < renderedCount ? 'true' : 'false'}
+              aria-label={`카메라 ${segment.cameraNumber}`}
+            >
+              {segment.duration >= totalDuration * MIN_NUMBERED_SHARE && (
+                <span aria-hidden="true">{segment.cameraNumber}</span>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  )
+}
 
 function Actions({ children }: { children: ReactNode }) {
   return <div className="render-panel__actions">{children}</div>
@@ -68,6 +137,7 @@ export function RenderPanel({ render }: { render: RenderController }) {
   return (
     <div className="render-panel" role="status">
       <Notice notice={notice} />
+      <Progress progress={render.progress} />
       <Actions>
         <p className="body ko render-panel__message">{message}</p>
         {view.kind === 'waiting' && (

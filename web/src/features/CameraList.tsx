@@ -35,7 +35,7 @@ export function CameraList() {
         })}
       </ol>
       <button type="button" className="add-camera title ko" onClick={addCamera}>
-        <span className="display-l add-camera__mark" aria-hidden="true">
+        <span className="nav add-camera__mark" aria-hidden="true">
           +
         </span>
         카메라 추가

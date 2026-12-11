@@ -1,8 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { Api } from '../lib/api.ts'
+import type { RenderInput } from '../lib/camera.ts'
+import {
+  applyJobEvent,
+  emptyProgress,
+  withPlan,
+  type EditPlan,
+  type ResolvedCameras,
+  type RenderProgress,
+} from '../lib/progress.ts'
 import { readStorage, writeStorage } from '../lib/storage.ts'
-import { normalizeStatus, type TaskState } from '../lib/websocket-client.ts'
+import {
+  normalizeStatus,
+  type JobEvent,
+  type StartedTask,
+  type TaskState,
+} from '../lib/websocket-client.ts'
 
 export const RENDER_TASK_STORAGE_KEY = 'crosscut/render-task'
 const FALLBACK_FILE_NAME = 'crosscut.mp4'
@@ -37,7 +51,8 @@ export type RenderView =
 
 export interface RenderController {
   view: RenderView
-  start: (input: unknown) => Promise<void>
+  progress: RenderProgress
+  start: (input: RenderInput) => Promise<void>
   reattach: () => Promise<void>
   resume: () => Promise<void>
   cancel: () => Promise<void>
@@ -57,16 +72,45 @@ export function outputFileName(output: RenderOutput): string {
   return segments[segments.length - 1] || FALLBACK_FILE_NAME
 }
 
-function rememberTask(taskId: string) {
-  writeStorage('sessionStorage', RENDER_TASK_STORAGE_KEY, taskId)
+interface RenderStage {
+  stage: 'plan' | 'render'
+  glowIntensity: number
+  plan?: EditPlan
+  cameras?: ResolvedCameras
+}
+
+interface StartedStage extends RenderStage {
+  taskId: string
+}
+
+function rememberTask(record: StartedStage) {
+  writeStorage('sessionStorage', RENDER_TASK_STORAGE_KEY, JSON.stringify(record))
 }
 
 function forgetTask() {
   writeStorage('sessionStorage', RENDER_TASK_STORAGE_KEY, null)
 }
 
-function rememberedTask(): string | null {
-  return readStorage('sessionStorage', RENDER_TASK_STORAGE_KEY)
+function rememberedTask(): StartedStage | null {
+  const stored = readStorage('sessionStorage', RENDER_TASK_STORAGE_KEY)
+
+  if (!stored) return null
+
+  try {
+    const record = JSON.parse(stored) as StartedStage
+
+    return record && typeof record.taskId === 'string' ? record : null
+  } catch {
+    return null
+  }
+}
+
+function plannedEdit(output: unknown): Pick<RenderStage, 'plan' | 'cameras'> | null {
+  const { plan, cameras } = (output ?? {}) as { plan?: EditPlan; cameras?: unknown }
+
+  if (!plan || !Array.isArray(plan.segments)) return null
+
+  return Array.isArray(cameras) ? { plan, cameras } : { plan }
 }
 
 function isInterrupted(state: TaskState): boolean {
@@ -75,6 +119,7 @@ function isInterrupted(state: TaskState): boolean {
 
 export function useRender({ api }: { api: Api }): RenderController {
   const [view, setView] = useState<RenderView>(HIDDEN)
+  const [progress, setProgress] = useState<RenderProgress>(() => emptyProgress())
   const mounted = useRef(false)
   const activeTaskId = useRef<string | null>(null)
   const inProgress = useRef(false)
@@ -91,6 +136,10 @@ export function useRender({ api }: { api: Api }): RenderController {
 
   const show = useCallback((next: RenderView) => {
     if (mounted.current) setView(next)
+  }, [])
+
+  const track = useCallback((update: (current: RenderProgress) => RenderProgress) => {
+    if (mounted.current) setProgress(update)
   }, [])
 
   const report = useCallback(
@@ -110,75 +159,87 @@ export function useRender({ api }: { api: Api }): RenderController {
   )
 
   const follow = useCallback(
-    async (taskId: string, reattaching: boolean) => {
+    async (record: StartedStage, reattaching: boolean): Promise<RenderStage | null> => {
+      const { taskId } = record
       const owns = () => activeTaskId.current === taskId
       let reported = false
+      let next: RenderStage | null = null
 
       try {
-        const final = await api.watchTask(taskId, (state) => {
-          if (!owns()) return
+        const final = await api.watchTask(
+          taskId,
+          (state) => {
+            if (!owns()) return
 
-          reported = true
-          report(state)
-        })
+            reported = true
+            report(state)
+          },
+          (event: JobEvent) => {
+            if (owns()) track((current) => applyJobEvent(current, event))
+          },
+        )
 
-        if (!owns()) return
+        if (!owns()) return null
 
         const status = normalizeStatus(final.status)
+        const edit = status === 'completed' && record.stage === 'plan' && plannedEdit(final.output)
+
+        if (edit && !cancelRequested.current) {
+          next = { stage: 'render', glowIntensity: record.glowIntensity, ...edit }
+          return next
+        }
 
         forgetTask()
 
-        if (status === 'completed') {
+        if (status === 'completed' && record.stage === 'render') {
           show({ kind: 'done', output: (final.output ?? {}) as RenderOutput })
-        } else if (status === 'cancelled') {
+        } else if (status === 'cancelled' || (status === 'completed' && cancelRequested.current)) {
           show({ kind: 'cancelled' })
         } else {
           show({ kind: 'failed' })
         }
       } catch {
-        if (!owns()) return
+        if (!owns()) return null
 
         forgetTask()
 
         if (reported || !reattaching) show({ kind: 'disconnected' })
         else show(HIDDEN)
       } finally {
-        if (owns()) {
+        if (owns() && !next) {
           inProgress.current = false
           activeTaskId.current = null
           cancelRequested.current = false
           resumeRequested.current = false
         }
       }
+
+      return null
     },
-    [api, report, show],
+    [api, report, show, track],
   )
 
-  const start = useCallback(
-    async (input: unknown) => {
-      if (inProgress.current) return
-
-      inProgress.current = true
-      activeTaskId.current = null
-      cancelRequested.current = false
-      resumeRequested.current = false
-      show({ kind: 'running' })
-
+  const launch = useCallback(
+    async (begin: () => Promise<StartedTask>, stage: RenderStage): Promise<RenderStage | null> => {
       let started
 
       try {
-        started = await api.startRender(input)
+        started = await begin()
       } catch {
         inProgress.current = false
+        activeTaskId.current = null
+        forgetTask()
         show({ kind: 'disconnected' })
-        return
+        return null
       }
 
+      const record = { ...stage, taskId: started.task_id }
+
       activeTaskId.current = started.task_id
-      rememberTask(started.task_id)
+      rememberTask(record)
       report(started as TaskState)
 
-      const following = follow(started.task_id, false)
+      const following = follow(record, false)
 
       if (cancelRequested.current) {
         try {
@@ -191,22 +252,62 @@ export function useRender({ api }: { api: Api }): RenderController {
         }
       }
 
-      await following
+      return following
     },
     [api, follow, report, show],
   )
 
-  const reattach = useCallback(async () => {
-    const taskId = rememberedTask()
+  const render = useCallback(
+    async (stage: RenderStage) => {
+      const plan = stage.plan as EditPlan
 
-    if (!taskId || inProgress.current) return
+      track((current) => withPlan(current, plan, stage.cameras))
+      activeTaskId.current = null
+
+      await launch(() => api.startRender({ plan, glow_intensity: stage.glowIntensity }), stage)
+    },
+    [api, launch, track],
+  )
+
+  const start = useCallback(
+    async (input: RenderInput) => {
+      if (inProgress.current) return
+
+      inProgress.current = true
+      activeTaskId.current = null
+      cancelRequested.current = false
+      resumeRequested.current = false
+      track(() => emptyProgress())
+      show({ kind: 'running' })
+
+      const next = await launch(() => api.startPlan(input), {
+        stage: 'plan',
+        glowIntensity: input.glow_intensity,
+      })
+
+      if (next) await render(next)
+    },
+    [api, launch, render, show, track],
+  )
+
+  const reattach = useCallback(async () => {
+    const record = rememberedTask()
+
+    if (!record || inProgress.current) return
 
     inProgress.current = true
-    activeTaskId.current = taskId
+    activeTaskId.current = record.taskId
+    track(() => {
+      const reattached = emptyProgress(true)
+
+      return record.plan ? withPlan(reattached, record.plan, record.cameras) : reattached
+    })
     show({ kind: 'running' })
 
-    await follow(taskId, true)
-  }, [follow, show])
+    const next = await follow(record, true)
+
+    if (next) await render(next)
+  }, [follow, render, show, track])
 
   const resume = useCallback(async () => {
     const taskId = activeTaskId.current
@@ -243,7 +344,7 @@ export function useRender({ api }: { api: Api }): RenderController {
   const close = useCallback(() => show(HIDDEN), [show])
 
   return useMemo(
-    () => ({ view, start, reattach, resume, cancel, close }),
-    [view, start, reattach, resume, cancel, close],
+    () => ({ view, progress, start, reattach, resume, cancel, close }),
+    [view, progress, start, reattach, resume, cancel, close],
   )
 }

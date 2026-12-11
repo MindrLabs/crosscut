@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { RenderControls } from './App.tsx'
 import type { RenderController } from './features/useRender.ts'
+import { emptyProgress } from './lib/progress.ts'
 import { StoreContext, createAppStore } from './store/useStore.ts'
 
 function fakeApi() {
@@ -16,6 +17,7 @@ function fakeApi() {
 function idleRender(): RenderController {
   return {
     view: { kind: 'hidden' },
+    progress: emptyProgress(),
     start: vi.fn(async () => {}),
     reattach: vi.fn(async () => {}),
     resume: vi.fn(async () => {}),

@@ -28,7 +28,7 @@ export function CameraEditor() {
   return (
     <>
       <div className="editor-head">
-        <h1 className="display-l ko editor-head__title">{displayLabel(camera, index)}</h1>
+        <h1 className="heading ko editor-head__title">{displayLabel(camera, index)}</h1>
         {!removable && (
           <p className="small ko editor-head__note" id="camera-remove-note">
             카메라는 두 대 이상 있어야 해요.

@@ -6,11 +6,11 @@ function fakeApi() {
   return {
     linkDefaults: vi.fn(async () => ({
       label: 'Fancam',
-      thumbnail: { url: '/.output/thumb.webp' },
+      thumbnail: { url: '/output/thumb.webp' },
     })),
     fileDefaults: vi.fn(async () => ({
       path: 'uploads/run.mp4',
-      thumbnail: { url: '/.output/frame.webp' },
+      thumbnail: { url: '/output/frame.webp' },
     })),
     uploadFile: vi.fn(async () => 'uploads/upload.jpg'),
   }
@@ -78,7 +78,7 @@ describe('createAppStore', () => {
     expect(store.getState().cameras[0]).toMatchObject({
       source: { kind: 'link', url: 'https://example.com/b' },
       defaultLabel: 'Fancam',
-      thumbnailUrl: '/.output/thumb.webp',
+      thumbnailUrl: '/output/thumb.webp',
     })
     expect(store.getState().pendingIds).toEqual([])
   })
@@ -111,7 +111,7 @@ describe('createAppStore', () => {
     expect(store.getState().cameras[1]).toMatchObject({
       source: { kind: 'file', name: 'side view.mp4', path: 'uploads/run.mp4' },
       defaultLabel: 'side view',
-      thumbnailUrl: '/.output/frame.webp',
+      thumbnailUrl: '/output/frame.webp',
     })
   })
 

@@ -28,10 +28,25 @@ export interface StreamVariable {
 
 export type StateListener = (state: TaskState) => void
 
+export interface JobEvent {
+  task_id: string
+  workflow_id: string
+  job_id: string
+  event: 'started' | 'completed' | 'failed' | 'cancelled' | 'routed'
+  elapsed?: number
+  error?: string
+}
+
+export type JobEventListener = (event: JobEvent) => void
+
 export interface WebSocketClient {
   streamFile: (file: File) => StreamVariable
   runWorkflow: (workflowId: string, input: unknown) => Promise<StartedTask>
-  watchTask: (taskId: string, onState?: StateListener) => Promise<TaskState>
+  watchTask: (
+    taskId: string,
+    onState?: StateListener,
+    onJobEvent?: JobEventListener,
+  ) => Promise<TaskState>
   resumeTask: (taskId: string) => Promise<Record<string, unknown>>
 }
 
@@ -48,6 +63,7 @@ interface PendingRequest {
 
 interface Watcher {
   onState?: StateListener
+  onJobEvent?: JobEventListener
   resolve: (state: TaskState) => void
   reject: (error: Error) => void
 }
@@ -144,6 +160,14 @@ export function createWebSocketClient(url: string): WebSocketClient {
     entry.done = isTerminalStatus(state.status)
 
     ;[...entry.watchers].forEach((watcher) => notify(entry, watcher, state))
+  }
+
+  function deliverJobEvent(event: JobEvent) {
+    const entry = tasks.get(event.task_id)
+
+    if (!entry) return
+
+    ;[...entry.watchers].forEach((watcher) => watcher.onJobEvent?.(event))
   }
 
   function acceptSubscription(data: Record<string, unknown>) {
@@ -280,6 +304,8 @@ export function createWebSocketClient(url: string): WebSocketClient {
 
     if (message.type === 'task_subscribed') acceptSubscription(data)
 
+    if (message.type === 'job_event') deliverJobEvent(data as unknown as JobEvent)
+
     if (message.type === 'stream_pull') {
       const streamId = String(data.id)
 
@@ -384,13 +410,17 @@ export function createWebSocketClient(url: string): WebSocketClient {
     return started
   }
 
-  async function watchTask(taskId: string, onState?: StateListener): Promise<TaskState> {
+  async function watchTask(
+    taskId: string,
+    onState?: StateListener,
+    onJobEvent?: JobEventListener,
+  ): Promise<TaskState> {
     const entry = trackTask(taskId)
 
     if (!entry.subscribed) await request('subscribe_task', { task_id: taskId })
 
     return new Promise<TaskState>((resolve, reject) => {
-      const watcher: Watcher = { onState, resolve, reject }
+      const watcher: Watcher = { onState, onJobEvent, resolve, reject }
 
       entry.watchers.add(watcher)
 

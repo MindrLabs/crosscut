@@ -2,12 +2,15 @@ import {
   createWebSocketClient,
   normalizeStatus,
   socketUrlFor,
+  type JobEventListener,
   type StartedTask,
   type StateListener,
   type TaskState,
 } from './websocket-client.ts'
 
-export const RENDER_WORKFLOW_ID = 'render-crosscut'
+export const PLAN_WORKFLOW_ID = 'plan-crosscut'
+
+export const RENDER_WORKFLOW_ID = 'render-cut-edit'
 
 const DEFAULT_BASE_URL = '/api'
 
@@ -32,8 +35,13 @@ export interface Api {
   linkDefaults: (url: string) => Promise<LinkDefaults>
   fileDefaults: (file: File) => Promise<FileDefaults>
   uploadFile: (file: File) => Promise<string>
+  startPlan: (input: unknown) => Promise<StartedTask>
   startRender: (input: unknown) => Promise<StartedTask>
-  watchTask: (taskId: string, onState?: StateListener) => Promise<TaskState>
+  watchTask: (
+    taskId: string,
+    onState?: StateListener,
+    onJobEvent?: JobEventListener,
+  ) => Promise<TaskState>
   resumeTask: (taskId: string) => Promise<Record<string, unknown>>
   cancelTask: (taskId: string) => Promise<void>
 }
@@ -96,9 +104,11 @@ export function createApi(baseUrl?: string): Api {
 
     uploadFile: async (file) => (await resolveFile(file, false)).path,
 
+    startPlan: (input) => socket.runWorkflow(PLAN_WORKFLOW_ID, input),
+
     startRender: (input) => socket.runWorkflow(RENDER_WORKFLOW_ID, input),
 
-    watchTask: (taskId, onState) => socket.watchTask(taskId, onState),
+    watchTask: (taskId, onState, onJobEvent) => socket.watchTask(taskId, onState, onJobEvent),
 
     resumeTask: (taskId) => socket.resumeTask(taskId),
 
