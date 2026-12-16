@@ -1,11 +1,11 @@
 [project]
 name = "crosscut"
-version = "0.1.3"
+version = "0.1.4"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.166.0",
     "insightface==2.1",
-    "model-compose @ git+https://github.com/hanyeol/model-compose@19e8b95269114c2aedaf85f852a5f5f3a105ebfa",
+    "model-compose @ git+https://github.com/hanyeol/model-compose@50e4dfdf2d346ea8977b6896f4b77f6f72b04304",
     "numpy>=2.0",
     "onnxruntime-gpu[cuda,cudnn]==1.26.0",
     "opencv-python>=5.1.0.95",

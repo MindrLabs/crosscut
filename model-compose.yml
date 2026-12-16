@@ -212,7 +212,8 @@ workflows:
     description: Read a camera's label and thumbnail from a link without downloading its video.
     jobs:
       - id: read-metadata
-        component: metadata-reader
+        component: video-downloader
+        action: read-metadata
         input:
           url: ${input.url}
         output:
@@ -734,25 +735,10 @@ components:
           container: mp4
         cookies: ${input.cookies}
 
-  - id: metadata-reader
-    type: shell
-    action:
-      command:
-        - ${env.PYTHON | python}
-        - -B
-        - scripts/run_checked.py
-        - ${env.PYTHON | python}
-        - -m
-        - yt_dlp
-        - --dump-single-json
-        - --no-playlist
-        - --ignore-no-formats-error
-        - --no-warnings
-        - --
-        - ${input.url}
-      env:
-        PYTHONUTF8: "1"
-      output: ${result.stdout as json}
+      - id: read-metadata
+        url: ${input.url}
+        metadata_only: true
+        return_metadata: true
 
   - id: upload-store
     type: file-store
@@ -778,6 +764,7 @@ components:
       start_time: ${input.start_time as number}
       end_time: ${input.end_time as number}
       max_frame_count: 1
+      width: 640
       streaming: false
 
   - id: face-embedder

@@ -12,7 +12,7 @@
 | :---: | :---: |
 | Python | 3.12 이상 |
 | [uv](https://github.com/astral-sh/uv) | ✗ |
-| [model-compose](https://github.com/hanyeol/model-compose) | `main`의 `19e8b95` |
+| [model-compose](https://github.com/hanyeol/model-compose) | `main`의 `50e4dfd` |
 | Node.js, `npm` | 22.18 이상 |
 | `ffmpeg`, `ffprobe` | ✗ |
 | Google Chrome | ✗ |

@@ -390,7 +390,7 @@ wheels = [
 
 [[package]]
 name = "crosscut"
-version = "0.1.3"
+version = "0.1.4"
 source = { virtual = "." }
 dependencies = [
     { name = "fastapi" },
@@ -418,7 +418,7 @@ dev = [
 requires-dist = [
     { name = "fastapi", specifier = ">=0.166.0" },
     { name = "insightface", specifier = "==2.1" },
-    { name = "model-compose", git = "https://github.com/hanyeol/model-compose?rev=19e8b95269114c2aedaf85f852a5f5f3a105ebfa" },
+    { name = "model-compose", git = "https://github.com/hanyeol/model-compose?rev=50e4dfdf2d346ea8977b6896f4b77f6f72b04304" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "onnxruntime-gpu", extras = ["cuda", "cudnn"], specifier = "==1.26.0" },
     { name = "opencv-python", specifier = ">=5.1.0.95" },
@@ -734,7 +734,7 @@ wheels = [
 [[package]]
 name = "model-compose"
 version = "0.4.129"
-source = { git = "https://github.com/hanyeol/model-compose?rev=19e8b95269114c2aedaf85f852a5f5f3a105ebfa#19e8b95269114c2aedaf85f852a5f5f3a105ebfa" }
+source = { git = "https://github.com/hanyeol/model-compose?rev=50e4dfdf2d346ea8977b6896f4b77f6f72b04304#50e4dfdf2d346ea8977b6896f4b77f6f72b04304" }
 dependencies = [
     { name = "aiofiles" },
     { name = "aiohttp" },

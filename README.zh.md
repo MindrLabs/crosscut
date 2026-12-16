@@ -12,7 +12,7 @@
 | :---: | :---: |
 | Python | 3.12 或更高 |
 | [uv](https://github.com/astral-sh/uv) | ✗ |
-| [model-compose](https://github.com/hanyeol/model-compose) | `main` 上的 `19e8b95` |
+| [model-compose](https://github.com/hanyeol/model-compose) | `main` 上的 `50e4dfd` |
 | Node.js、`npm` | 22.18 或更高 |
 | `ffmpeg`、`ffprobe` | ✗ |
 | Google Chrome | ✗ |

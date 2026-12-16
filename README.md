@@ -12,7 +12,7 @@ A model-compose workflow and browser editor that cut several recordings of one p
 | :---: | :---: |
 | Python | 3.12 or later |
 | [uv](https://github.com/astral-sh/uv) | ✗ |
-| [model-compose](https://github.com/hanyeol/model-compose) | `19e8b95` on `main` |
+| [model-compose](https://github.com/hanyeol/model-compose) | `50e4dfd` on `main` |
 | Node.js, `npm` | 22.18 or later |
 | `ffmpeg`, `ffprobe` | ✗ |
 | Google Chrome | ✗ |
