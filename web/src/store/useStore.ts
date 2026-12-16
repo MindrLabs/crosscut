@@ -9,6 +9,8 @@ import {
   RESOLUTIONS,
   createCamera,
   displayLabel,
+  isIncompleteLink,
+  isLink,
   renderInput,
   type Camera,
   type Ratio,
@@ -34,7 +36,6 @@ import { claimInterruptedWork } from '../lib/work-lock.ts'
 
 export const STATE_STORAGE_KEY = 'crosscut/state'
 
-const LINK_PATTERN = /^https?:\/\/\S+$/i
 const CAMERA_ID_PATTERN = /^c(\d+)$/
 const LINK_DEBOUNCE_MILLISECONDS = 500
 
@@ -307,7 +308,7 @@ export function createAppStore(api: Pick<Api, 'linkDefaults' | 'fileDefaults'>):
           return
         }
 
-        if (!LINK_PATTERN.test(trimmed)) {
+        if (!isLink(trimmed)) {
           setPending(id, false)
           linkTimers.set(
             id,
@@ -367,9 +368,7 @@ export function createAppStore(api: Pick<Api, 'linkDefaults' | 'fileDefaults'>):
           return null
         }
 
-        const invalid = cameras.some(
-          (camera) => camera.source?.kind === 'link' && !LINK_PATTERN.test(camera.source.url),
-        )
+        const invalid = cameras.some((camera) => isIncompleteLink(camera.source))
 
         if (invalid) {
           set({ notice: NOTICE_MESSAGES.invalidLink })

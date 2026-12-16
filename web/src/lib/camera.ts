@@ -34,6 +34,8 @@ export function frameSize(ratio: Ratio, resolution: Resolution): readonly [numbe
 
 export const MINIMUM_CAMERA_COUNT = 2
 
+const LINK_PATTERN = /^https?:\/\/\S+$/i
+
 export type Source = { kind: 'link'; url: string } | { kind: 'file'; name: string; path: string }
 
 export interface Camera {
@@ -73,6 +75,14 @@ export function chosenLabel(camera: Camera): string | null {
 
 export function displayLabel(camera: Camera, index: number): string {
   return chosenLabel(camera) ?? messages.camera.numbered(cameraNumber(index))
+}
+
+export function isLink(url: string): boolean {
+  return LINK_PATTERN.test(url)
+}
+
+export function isIncompleteLink(source: Source | null): boolean {
+  return source?.kind === 'link' && !isLink(source.url)
 }
 
 export function sourceText(source: Source | null): string {

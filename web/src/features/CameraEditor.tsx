@@ -1,5 +1,5 @@
 import { FilePickerButton } from './FilePickerButton.tsx'
-import { MINIMUM_CAMERA_COUNT, displayLabel, sourceText } from '../lib/camera.ts'
+import { MINIMUM_CAMERA_COUNT, displayLabel, isIncompleteLink, sourceText } from '../lib/camera.ts'
 import { messages } from '../lib/i18n.ts'
 import { useStore } from '../store/useStore.ts'
 
@@ -21,7 +21,7 @@ export function CameraEditor() {
   const removable = cameras.length > MINIMUM_CAMERA_COUNT
   const placeholder = pending
     ? messages.camera.reading
-    : camera.source
+    : camera.source && !isIncompleteLink(camera.source)
       ? messages.camera.noThumbnail
       : messages.camera.empty
 
