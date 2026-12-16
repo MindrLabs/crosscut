@@ -89,37 +89,37 @@ curl -X POST http://localhost:8080/api/workflows/runs \
 ## 流程
 
 ```text
-每次同时为 4 个机位跑 prepare-camera
-  ├→ resolve-camera（yt-dlp）
+每个机位跑 prepare-camera
+  ├→ resolve-camera（下载链接或打开文件）
   │    ↓
-  │  fit（长边 640 像素的副本，NVDEC）
+  │  fit（用于分析的缩小副本）
   ↓
-sync-sources（8 kHz 音频互相关）
-  ├→ measure-camera-motion（ORB + RANSAC，视频内换场）
+sync-sources（按音频同步机位）
+  ├→ measure-camera-motion（推拉、摇镜和换场）
   ↓
-track-beats（频谱通量）
+track-beats（歌曲的节拍）
   ↓
-每 10 秒一段跑 score-chunk-faces
-  ├→ sample-frames（每拍一帧）
+每个机位的每一段跑 score-chunk-faces
+  ├→ sample-frames（落在节拍上的帧）
   │    ↓
-  │  detect-faces（antelopev2）
+  │  detect-faces
   │    ↓
-  │  score-frames（脸的大小、正面程度、清晰度）
+  │  score-frames（脸拍得好不好）
   ↓
-build-edit-plan（在节拍和半拍上搜索）
+build-edit-plan（切点和下一个机位）
   ↓
 每个片段跑 render-segment
   ├→ sample-face-frames
   │    ↓
-  │  detect-faces（antelopev2）
+  │  detect-faces
   │    ↓
-  │  plan-zoom（拉远、推近、发光、叠化）
+  │  plan-zoom（推拉、发光、叠化）
   │    ↓
-  │  encode-segment（libx264）
+  │  encode-segment
   ↓
-concatenate-segments（ffmpeg concat）
+concatenate-segments
   ↓
-lay-soundtrack
+lay-soundtrack（第一个机位的音频）
   ↓
 MP4
 ```

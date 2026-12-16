@@ -89,37 +89,37 @@ curl -X POST http://localhost:8080/api/workflows/runs \
 ## 파이프라인
 
 ```text
-카메라 4개씩 동시에 prepare-camera
-  ├→ resolve-camera(yt-dlp)
+카메라마다 prepare-camera
+  ├→ resolve-camera(링크를 받거나 파일을 열기)
   │    ↓
-  │  fit(긴 변 640 픽셀 사본, NVDEC)
+  │  fit(분석용으로 줄인 사본)
   ↓
-sync-sources(8 kHz 오디오 상호상관)
-  ├→ measure-camera-motion(ORB + RANSAC, 영상 속 장면 전환)
+sync-sources(오디오로 동기화)
+  ├→ measure-camera-motion(줌·팬·장면 전환)
   ↓
-track-beats(스펙트럼 플럭스)
+track-beats(곡의 박)
   ↓
-10초 묶음마다 score-chunk-faces
-  ├→ sample-frames(박마다 한 프레임)
+카메라의 구간마다 score-chunk-faces
+  ├→ sample-frames(박에 맞춘 프레임)
   │    ↓
-  │  detect-faces(antelopev2)
+  │  detect-faces
   │    ↓
-  │  score-frames(얼굴 크기·정면도·선명도)
+  │  score-frames(얼굴이 얼마나 잘 잡혔는지)
   ↓
-build-edit-plan(박·반 박 격자 탐색)
+build-edit-plan(컷 지점과 다음 카메라)
   ↓
 세그먼트마다 render-segment
   ├→ sample-face-frames
   │    ↓
-  │  detect-faces(antelopev2)
+  │  detect-faces
   │    ↓
-  │  plan-zoom(줌아웃·줌인·발광·디졸브)
+  │  plan-zoom(줌·발광·디졸브)
   │    ↓
-  │  encode-segment(libx264)
+  │  encode-segment
   ↓
-concatenate-segments(ffmpeg concat)
+concatenate-segments
   ↓
-lay-soundtrack
+lay-soundtrack(첫 번째 카메라의 오디오)
   ↓
 MP4
 ```

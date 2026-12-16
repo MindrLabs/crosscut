@@ -89,37 +89,37 @@ curl -X POST http://localhost:8080/api/workflows/runs \
 ## Pipeline
 
 ```text
-prepare-camera for four cameras at a time
-  ├→ resolve-camera (yt-dlp)
+prepare-camera for each camera
+  ├→ resolve-camera (download the link or open the file)
   │    ↓
-  │  fit (640-pixel long side copy, NVDEC)
+  │  fit (smaller copy for analysis)
   ↓
-sync-sources (8 kHz audio cross-correlation)
-  ├→ measure-camera-motion (ORB + RANSAC, scene changes inside a video)
+sync-sources (sync the cameras by their audio)
+  ├→ measure-camera-motion (zooms, pans and scene changes)
   ↓
-track-beats (spectral flux)
+track-beats (beats of the song)
   ↓
-score-chunk-faces for each 10-second chunk
-  ├→ sample-frames (one frame per beat)
+score-chunk-faces for each part of each camera
+  ├→ sample-frames (frames on the beats)
   │    ↓
-  │  detect-faces (antelopev2)
+  │  detect-faces
   │    ↓
-  │  score-frames (face size, frontality, sharpness)
+  │  score-frames (how well each face is framed)
   ↓
-build-edit-plan (search over beats and half beats)
+build-edit-plan (cut points and the next camera)
   ↓
 render-segment for each segment
   ├→ sample-face-frames
   │    ↓
-  │  detect-faces (antelopev2)
+  │  detect-faces
   │    ↓
-  │  plan-zoom (zoom-out, zoom-in, glow, dissolve)
+  │  plan-zoom (zoom, glow and dissolve)
   │    ↓
-  │  encode-segment (libx264)
+  │  encode-segment
   ↓
-concatenate-segments (ffmpeg concat)
+concatenate-segments
   ↓
-lay-soundtrack
+lay-soundtrack (audio of the first camera)
   ↓
 MP4
 ```
@@ -127,7 +127,7 @@ MP4
 ## Notes
 
 - Respect each site's terms of use and only use videos you have the rights to.
-- The workflow aligns cameras by their recorded audio, so the first camera that downloads or opens is the sync reference. Its audio supplies the beats and the soundtrack of the finished video.
+- The workflow syncs cameras by their recorded audio, so the first camera that downloads or opens is the sync reference. Its audio supplies the beats and the soundtrack of the finished video.
 - The workflow realigns a video with sections cut out one section at a time and leaves a camera out wherever its sound does not match the first camera. When live vocals differ, as they often do between stages on different days, fewer sections match and some cameras may show up less.
 - Cameras with different frame rates and resolutions render at the first camera's frame rate and the output size.
 - A camera video whose long side exceeds 640 pixels gets a copy with its long side scaled down to 640 pixels in the original's folder before analysis, made once. Analysis reads the copy and rendering reads the original. Making the copy decodes the original on an NVIDIA GPU, and the render does so only when the original is more than twice the output size in both width and height. The CPU decodes rotated videos and any video the GPU fails on. On the CPU an 8K video takes a few minutes to copy.
