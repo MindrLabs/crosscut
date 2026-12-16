@@ -12,7 +12,6 @@ function fakeApi() {
       path: 'uploads/run.mp4',
       thumbnail: { url: '/output/frame.webp' },
     })),
-    uploadFile: vi.fn(async () => 'uploads/upload.jpg'),
   }
 }
 
@@ -34,35 +33,23 @@ describe('createAppStore', () => {
     const state = createAppStore(fakeApi()).getState()
 
     expect(state.cameras.map((camera) => camera.id)).toEqual(['c1', 'c2'])
-    expect(state.selection).toEqual({ kind: 'camera', id: 'c1' })
-    expect(state.focusMode).toBe('auto')
+    expect(state.selectedId).toBe('c1')
   })
 
-  it('selects the focus panel and keeps it when a camera is removed', () => {
+  it('selects the first camera when the selected one is removed', () => {
     const store = createAppStore(fakeApi())
 
     store.getState().addCamera()
-    store.getState().selectFocus()
+
+    expect(store.getState().selectedId).toBe('c3')
+
     store.getState().removeCamera('c3')
 
-    expect(store.getState().selection).toEqual({ kind: 'focus' })
+    expect(store.getState().selectedId).toBe('c1')
 
     store.getState().selectCamera('c2')
 
-    expect(store.getState().selection).toEqual({ kind: 'camera', id: 'c2' })
-  })
-
-  it('toggles the focus mode and remembers it', () => {
-    const store = createAppStore(fakeApi())
-
-    store.getState().setFocusMode('focus')
-
-    expect(store.getState().focusMode).toBe('focus')
-    expect(createAppStore(fakeApi()).getState().focusMode).toBe('focus')
-
-    store.getState().setFocusMode('auto')
-
-    expect(store.getState().focusMode).toBe('auto')
+    expect(createAppStore(fakeApi()).getState().selectedId).toBe('c2')
   })
 
   it('resolves a link after the debounce and keeps the latest answer', async () => {
@@ -141,6 +128,29 @@ describe('createAppStore', () => {
       min_bars: 2,
       max_bars: 4,
       glow_intensity: 0,
+      dissolve_duration: 0,
+    })
+  })
+
+  describe('dissolve', () => {
+    it('sends the chosen dissolve', async () => {
+      const store = await readyStore()
+
+      store.getState().setDissolveLevel(0.2)
+
+      expect(store.getState().prepareRender()).toMatchObject({ dissolve_duration: 0.2 })
+      expect(createAppStore(fakeApi()).getState().dissolveLevel).toBe(0.2)
+    })
+
+    it('restores the default dissolve when none was saved', () => {
+      createAppStore(fakeApi()).getState().setDissolveLevel(0.33)
+
+      const saved = JSON.parse(localStorage.getItem(STATE_STORAGE_KEY) ?? '{}')
+
+      delete saved.dissolveLevel
+      localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(saved))
+
+      expect(createAppStore(fakeApi()).getState().dissolveLevel).toBe(0)
     })
   })
 
@@ -201,56 +211,6 @@ describe('createAppStore', () => {
       localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify({ ...saved, cutSpeed: 'warp' }))
 
       expect(createAppStore(fakeApi()).getState().cutSpeed).toBe('normal')
-    })
-  })
-
-  describe('focus images', () => {
-    beforeEach(() => {
-      Object.assign(URL, {
-        createObjectURL: vi.fn((file: File) => `blob:${file.name}`),
-        revokeObjectURL: vi.fn(),
-      })
-    })
-
-    it('sends focus_images only in focus mode with uploaded photos', async () => {
-      const api = fakeApi()
-      const store = await readyStore(api)
-
-      api.uploadFile.mockResolvedValueOnce('uploads/face.jpg')
-      await store.getState().addFocusImages([new File(['x'], 'face.jpg')])
-
-      expect(store.getState().focusImages).toEqual([
-        { id: 'f1', name: 'face.jpg', path: 'uploads/face.jpg', previewUrl: 'blob:face.jpg' },
-      ])
-      expect(store.getState().prepareRender()).not.toHaveProperty('focus_images')
-
-      store.getState().setFocusMode('focus')
-
-      expect(store.getState().prepareRender()).toMatchObject({
-        focus_images: ['uploads/face.jpg'],
-      })
-
-      const restored = createAppStore(fakeApi()).getState()
-
-      expect(restored.focusImages).toEqual([
-        { id: 'f1', name: 'face.jpg', path: 'uploads/face.jpg', previewUrl: null },
-      ])
-    })
-
-    it('asks for a photo before following one person', async () => {
-      const store = await readyStore()
-
-      store.getState().setFocusMode('focus')
-
-      expect(store.getState().prepareRender()).toBeNull()
-      expect(store.getState().notice).toBe(NOTICE_MESSAGES.focusEmpty)
-
-      await store.getState().addFocusImages([new File(['x'], 'face.jpg')])
-      store.getState().removeFocusImage('f1')
-
-      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:face.jpg')
-      expect(store.getState().prepareRender()).toBeNull()
-      expect(store.getState().notice).toBe(NOTICE_MESSAGES.focusEmpty)
     })
   })
 

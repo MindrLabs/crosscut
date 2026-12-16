@@ -14,6 +14,7 @@ required-markers = [
 ]
 
 [manifest]
+constraints = [{ name = "nvidia-cudnn-cu12", specifier = "<9.21" }]
 overrides = [{ name = "onnxruntime", marker = "sys_platform == 'never'" }]
 
 [[package]]
@@ -389,7 +390,7 @@ wheels = [
 
 [[package]]
 name = "crosscut"
-version = "0.1.2"
+version = "0.1.3"
 source = { virtual = "." }
 dependencies = [
     { name = "fastapi" },
@@ -417,7 +418,7 @@ dev = [
 requires-dist = [
     { name = "fastapi", specifier = ">=0.166.0" },
     { name = "insightface", specifier = "==2.1" },
-    { name = "model-compose", specifier = "==0.4.128" },
+    { name = "model-compose", git = "https://github.com/hanyeol/model-compose?rev=19e8b95269114c2aedaf85f852a5f5f3a105ebfa" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "onnxruntime-gpu", extras = ["cuda", "cudnn"], specifier = "==1.26.0" },
     { name = "opencv-python", specifier = ">=5.1.0.95" },
@@ -732,8 +733,8 @@ wheels = [
 
 [[package]]
 name = "model-compose"
-version = "0.4.128"
-source = { registry = "https://pypi.org/simple" }
+version = "0.4.129"
+source = { git = "https://github.com/hanyeol/model-compose?rev=19e8b95269114c2aedaf85f852a5f5f3a105ebfa#19e8b95269114c2aedaf85f852a5f5f3a105ebfa" }
 dependencies = [
     { name = "aiofiles" },
     { name = "aiohttp" },
@@ -744,10 +745,6 @@ dependencies = [
     { name = "python-dotenv" },
     { name = "pyyaml" },
     { name = "ulid" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/d3/54/8850165bf37e6f0b9eccc3933eeb4fd3e98bb9d4edcfe1948d914c7783ff/model_compose-0.4.128.tar.gz", hash = "sha256:1307f9975bd6d39486a806309dd628311648ead7f8ec30e4840b6411d2c3deb5", size = 1548024, upload-time = "2026-11-30T04:43:29.339Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/8d/7b/2f60e1a9d2b68b099eea16a7ad89e545a997ffe3357ee33488d978ca265d/model_compose-0.4.128-py3-none-any.whl", hash = "sha256:046e1f4130aa344b8409813dbcc7aedf86cd9b0c7e680dae6ab74dc10aa3f770", size = 2718981, upload-time = "2026-11-30T04:43:27.498Z" },
 ]
 
 [[package]]
@@ -1025,16 +1022,16 @@ wheels = [
 
 [[package]]
 name = "nvidia-cudnn-cu12"
-version = "9.29.0.40"
+version = "9.20.0.48"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "nvidia-cublas-cu12", version = "12.9.2.10", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'win32'" },
     { name = "nvidia-cublas-cu12", version = "12.9.3.13", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'win32'" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4a/ee/30a74437d55f43c358a8df8b34017c724f339b229d611cfb2747d9be5d48/nvidia_cudnn_cu12-9.29.0.40-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:39ebddf6846e0a7db26fc22ce19388dfd668985ebe1f416c385f6fa1bbdf1bc7", size = 732086818, upload-time = "2026-12-04T18:51:09.547Z" },
-    { url = "https://files.pythonhosted.org/packages/b0/d4/61e0dbc4673928440c8be78293ae2eb8c485889d29e71b09cc3041934c59/nvidia_cudnn_cu12-9.29.0.40-py3-none-manylinux_2_27_x86_64.whl", hash = "sha256:d9b9184290e7f9997bcd7ccaef4e992f7f736e0717755bbd6002afac611e97aa", size = 722408951, upload-time = "2026-12-04T18:55:32.85Z" },
-    { url = "https://files.pythonhosted.org/packages/3e/fe/ed733d2337cdde5af83f6520778c90d5fe6bd5e5cbca16e368e8392ae5f8/nvidia_cudnn_cu12-9.29.0.40-py3-none-win_amd64.whl", hash = "sha256:69e3b98a4307d9981cdb9503e252a9c7d1d760ded838b5728db98b714ba97088", size = 698319054, upload-time = "2026-12-02T21:33:17.186Z" },
+    { url = "https://files.pythonhosted.org/packages/0c/77/1c382fdc5de163b2ff14d6174d12dc318c0a42302f5e3a4fbc5114ab0501/nvidia_cudnn_cu12-9.20.0.48-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:d9da9c15344323afae571751393552652c52486eab0b886530997bef664e29de", size = 664659972, upload-time = "2026-03-09T19:27:37.986Z" },
+    { url = "https://files.pythonhosted.org/packages/3b/52/94aecda69df65ba1079a8b7dbe84632af5614dc0ed2c733185f6431874e3/nvidia_cudnn_cu12-9.20.0.48-py3-none-manylinux_2_27_x86_64.whl", hash = "sha256:7d7479e1321c7a039b33827f0247791ee1be091759032c1f66a287c4a643396a", size = 657910570, upload-time = "2026-03-09T19:28:58.944Z" },
+    { url = "https://files.pythonhosted.org/packages/fe/ee/45ecd276f6ef2947d713e8c1a5232e55a15d727a44860aff8fc9c7c82d12/nvidia_cudnn_cu12-9.20.0.48-py3-none-win_amd64.whl", hash = "sha256:9cac47d5be5e5d84f53358fa688d41f2ae35e9a920c0e3eeb48bce4ada5460d9", size = 643997304, upload-time = "2026-03-09T19:30:46.034Z" },
 ]
 
 [[package]]

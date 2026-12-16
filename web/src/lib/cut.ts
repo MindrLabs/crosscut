@@ -26,8 +26,10 @@ export const DEFAULT_GLOW: GlowLevel = 0
 
 export const GLOW_LABELS: Record<GlowLevel, string> = messages.cut.glowLevels
 
-export function cutSpeedHint(speed: CutSpeed): string {
-  const { minBars, maxBars } = CUT_SPEED_PRESETS[speed]
+export const DISSOLVE_LEVELS = [0, 0.1, 0.2, 0.33] as const
 
-  return messages.cut.speedHint(minBars, maxBars)
-}
+export type DissolveLevel = (typeof DISSOLVE_LEVELS)[number]
+
+export const DEFAULT_DISSOLVE: DissolveLevel = 0
+
+export const DISSOLVE_LABELS: Record<DissolveLevel, string> = messages.cut.dissolveLevels

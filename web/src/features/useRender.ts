@@ -2,13 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { Api } from '../lib/api.ts'
 import type { RenderInput } from '../lib/camera.ts'
+import { DEFAULT_DISSOLVE } from '../lib/cut.ts'
 import { messages } from '../lib/i18n.ts'
 import {
   applyJobEvent,
   emptyProgress,
+  pauseProgress,
+  resumeProgress,
+  stopRunningLines,
   withPlan,
   type EditPlan,
-  type ResolvedCameras,
   type RenderProgress,
 } from '../lib/progress.ts'
 import { readStorage, writeStorage } from '../lib/storage.ts'
@@ -69,9 +72,9 @@ export function outputFileName(output: RenderOutput): string {
 interface RenderStage {
   stage: 'plan' | 'render'
   glowIntensity: number
+  dissolveDuration?: number
   input?: RenderInput
   plan?: EditPlan
-  cameras?: ResolvedCameras
 }
 
 interface StartedStage extends RenderStage {
@@ -141,12 +144,22 @@ function initialView(): RenderView {
   return saved.view
 }
 
-function plannedEdit(output: unknown): Pick<RenderStage, 'plan' | 'cameras'> | null {
-  const { plan, cameras } = (output ?? {}) as { plan?: EditPlan; cameras?: unknown }
+function initialProgress(): RenderProgress {
+  const saved = savedRender()
+
+  if (!saved) return emptyProgress()
+
+  if (rememberedTask()) return saved.progress
+
+  return stopRunningLines(saved.progress)
+}
+
+function plannedEdit(output: unknown): Pick<RenderStage, 'plan'> | null {
+  const { plan } = (output ?? {}) as { plan?: EditPlan }
 
   if (!plan || !Array.isArray(plan.segments)) return null
 
-  return Array.isArray(cameras) ? { plan, cameras } : { plan }
+  return { plan }
 }
 
 function isInterrupted(state: TaskState): boolean {
@@ -155,9 +168,7 @@ function isInterrupted(state: TaskState): boolean {
 
 export function useRender({ api }: { api: Api }): RenderController {
   const [view, setView] = useState<RenderView>(initialView)
-  const [progress, setProgress] = useState<RenderProgress>(
-    () => savedRender()?.progress ?? emptyProgress(),
-  )
+  const [progress, setProgress] = useState<RenderProgress>(initialProgress)
   const mounted = useRef(false)
   const activeTaskId = useRef<string | null>(null)
   const inProgress = useRef(false)
@@ -181,7 +192,12 @@ export function useRender({ api }: { api: Api }): RenderController {
   }, [view, progress])
 
   const show = useCallback((next: RenderView) => {
-    if (mounted.current) setView(next)
+    if (!mounted.current) return
+
+    setView(next)
+    setProgress((current) =>
+      next.kind === 'waiting' ? pauseProgress(current) : resumeProgress(current),
+    )
   }, [])
 
   const track = useCallback((update: (current: RenderProgress) => RenderProgress) => {
@@ -231,11 +247,17 @@ export function useRender({ api }: { api: Api }): RenderController {
         const edit = status === 'completed' && record.stage === 'plan' && plannedEdit(final.output)
 
         if (edit && !cancelRequested.current) {
-          next = { stage: 'render', glowIntensity: record.glowIntensity, ...edit }
+          next = {
+            stage: 'render',
+            glowIntensity: record.glowIntensity,
+            dissolveDuration: record.dissolveDuration,
+            ...edit,
+          }
           return next
         }
 
         forgetTask()
+        track((current) => stopRunningLines(current))
 
         if (status === 'completed' && record.stage === 'render') {
           show({ kind: 'done', output: (final.output ?? {}) as RenderOutput })
@@ -248,6 +270,7 @@ export function useRender({ api }: { api: Api }): RenderController {
         if (!owns()) return null
 
         forgetTask()
+        track((current) => stopRunningLines(current))
 
         if (reported || !reattaching) show({ kind: 'disconnected' })
         else show(HIDDEN)
@@ -310,10 +333,18 @@ export function useRender({ api }: { api: Api }): RenderController {
     async (stage: RenderStage) => {
       const plan = stage.plan as EditPlan
 
-      track((current) => withPlan(current, plan, stage.cameras))
+      track((current) => withPlan(current, plan))
       activeTaskId.current = null
 
-      await launch(() => api.startRender({ plan, glow_intensity: stage.glowIntensity }), stage)
+      await launch(
+        () =>
+          api.startRender({
+            plan,
+            glow_intensity: stage.glowIntensity,
+            dissolve_duration: stage.dissolveDuration ?? DEFAULT_DISSOLVE,
+          }),
+        stage,
+      )
     },
     [api, launch, track],
   )
@@ -332,6 +363,7 @@ export function useRender({ api }: { api: Api }): RenderController {
       const next = await launch(() => api.startPlan(input), {
         stage: 'plan',
         glowIntensity: input.glow_intensity,
+        dissolveDuration: input.dissolve_duration,
         input,
       })
 
@@ -366,7 +398,7 @@ export function useRender({ api }: { api: Api }): RenderController {
 
       const reattached = emptyProgress(true)
 
-      return record.plan ? withPlan(reattached, record.plan, record.cameras) : reattached
+      return record.plan ? withPlan(reattached, record.plan) : reattached
     })
     show({ kind: cancelRequested.current ? 'cancelling' : 'running' })
 

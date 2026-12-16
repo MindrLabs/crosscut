@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
+from hardware_decode import rotation, video_stream
 from sampling import ANALYSIS_FRAME_RATE
 
 FRAME_SIZE = 640
@@ -15,6 +16,8 @@ MAXIMUM_DISTANCE = 64
 MINIMUM_MATCHES = 20
 MINIMUM_INLIER_RATIO = 0.5
 FRAME_BYTES = FRAME_SIZE * FRAME_SIZE
+THUMBNAIL_SIZE = 32
+SHOT_CUT_DIFFERENCE = 40.0
 
 
 def read_frames(path, start_time, end_time):
@@ -99,12 +102,50 @@ def feature_motion(previous, current, shape):
     center = np.array([width / 2, height / 2, 1.0])
     scale = math.hypot(transform[0, 0], transform[1, 0])
     moved = transform @ center - center[:2]
-    return math.log(scale), float(math.hypot(moved[0], moved[1]) / width)
+    return math.log(scale), float(moved[0] / width), float(moved[1] / width)
+
+
+def content_box(stream):
+    width = stream["width"]
+    height = stream["height"]
+
+    if abs(rotation(stream)) % 180 == 90:
+        width, height = height, width
+
+    scale = FRAME_SIZE / max(width, height)
+    content_width = round(width * scale)
+    content_height = round(height * scale)
+    return (
+        (FRAME_SIZE - content_width) // 2,
+        (FRAME_SIZE - content_height) // 2,
+        content_width,
+        content_height,
+    )
+
+
+def thumbnail(frame, box):
+    x, y, width, height = box
+    return cv2.resize(
+        frame[y : y + height, x : x + width],
+        (THUMBNAIL_SIZE, THUMBNAIL_SIZE),
+        interpolation=cv2.INTER_AREA,
+    )
+
+
+def differs(first_thumbnail, second_thumbnail):
+    difference = cv2.absdiff(first_thumbnail, second_thumbnail)
+    return float(difference.mean()) >= SHOT_CUT_DIFFERENCE
+
+
+def shot_cut(previous_thumbnail, current_thumbnail, motion):
+    return motion is None and differs(previous_thumbnail, current_thumbnail)
 
 
 def motion_series(path, pieces, start_time, end_time):
     detector = cv2.ORB_create(FEATURE_COUNT)
     samples = []
+    shot_cuts = []
+    box = content_box(video_stream(path))
 
     for piece in pieces:
         low = max(start_time, piece["start_time"])
@@ -116,29 +157,59 @@ def motion_series(path, pieces, start_time, end_time):
         delay = piece["delay"]
         frames = read_frames(path, low + delay, high + delay)
         previous = None
+        previous_thumbnail = None
+        pending = None
 
         for index, frame in enumerate(frames):
             current = frame_features(detector, frame)
+            current_thumbnail = thumbnail(frame, box)
             motion = (
                 None
                 if previous is None
                 else feature_motion(previous, current, frame.shape)
             )
+            time = low + (index - 0.5) / ANALYSIS_FRAME_RATE
+            flashed = False
+
+            if pending is not None:
+                pending_time, before_thumbnail = pending
+                pending = None
+
+                if differs(before_thumbnail, current_thumbnail):
+                    shot_cuts.append(pending_time)
+                else:
+                    flashed = True
+
+            if (
+                not flashed
+                and previous is not None
+                and shot_cut(previous_thumbnail, current_thumbnail, motion)
+            ):
+                pending = (time, previous_thumbnail)
+
             previous = current
+            previous_thumbnail = current_thumbnail
 
             if motion is None:
                 continue
 
-            log_scale, shift = motion
+            log_scale, shift_x, shift_y = motion
             samples.append(
                 {
-                    "time": low + (index - 0.5) / ANALYSIS_FRAME_RATE,
+                    "time": time,
                     "zoom": log_scale * ANALYSIS_FRAME_RATE,
-                    "pan": shift * ANALYSIS_FRAME_RATE,
+                    "pan_x": shift_x * ANALYSIS_FRAME_RATE,
+                    "pan_y": shift_y * ANALYSIS_FRAME_RATE,
+                    "pan": math.hypot(shift_x, shift_y) * ANALYSIS_FRAME_RATE,
                 }
             )
 
-    return sorted(samples, key=lambda sample: sample["time"])
+        if pending is not None:
+            shot_cuts.append(pending[0])
+
+    return sorted(samples, key=lambda sample: sample["time"]), sorted(
+        shot_cuts
+    )
 
 
 def measure_camera_motion(videos, tracks, start_time, end_time):
@@ -157,13 +228,20 @@ def measure_camera_motion(videos, tracks, start_time, end_time):
 
 def main():
     values = json.loads(sys.stdin.buffer.read().decode("utf-8"))
-    motion = measure_camera_motion(
+    series = measure_camera_motion(
         values["videos"],
         values["tracks"],
         values["start_time"],
         values["end_time"],
     )
-    sys.stdout.write(json.dumps({"motion": motion}))
+    sys.stdout.write(
+        json.dumps(
+            {
+                "motion": [samples for samples, _ in series],
+                "shot_cuts": [shot_cuts for _, shot_cuts in series],
+            }
+        )
+    )
 
 
 if __name__ == "__main__":

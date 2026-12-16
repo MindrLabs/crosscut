@@ -33,7 +33,6 @@ export interface JobEvent {
   workflow_id: string
   job_id: string
   event: 'started' | 'completed' | 'failed' | 'cancelled' | 'routed'
-  elapsed?: number
   error?: string
 }
 

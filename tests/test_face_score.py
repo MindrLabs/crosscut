@@ -4,12 +4,13 @@ import sys
 
 import build_edit_plan
 import numpy as np
+import sample_face_frames
 import score_frames
 import yaml
 from PIL import Image
 
 
-def face(box, embedding, nose_x=0.5):
+def face(box, nose_x=0.5):
     x, y, w, h = box
     landmarks = [{"x": x + w * 0.5, "y": y + h * 0.5} for _ in range(106)]
 
@@ -22,7 +23,6 @@ def face(box, embedding, nose_x=0.5):
     landmarks[86] = {"x": x + w * nose_x, "y": y + h * 0.6}
     return {
         "bounding_box": {"x": x, "y": y, "width": w, "height": h},
-        "embedding": embedding,
         "landmarks": landmarks,
     }
 
@@ -34,27 +34,16 @@ def noise():
 
 def test_bigger_frontal_face_scores_higher():
     image = noise()
-    small = score_frames.face_score(
-        [face((600, 300, 60, 60), [1, 0])], image, None
-    )
-    large = score_frames.face_score(
-        [face((500, 200, 300, 300), [1, 0])], image, None
-    )
-    turned = score_frames.face_score(
-        [face((500, 200, 300, 300), [1, 0], 0.9)], image, None
-    )
+    small = score_frames.face_score([face((600, 300, 60, 60))], image)
+    large = score_frames.face_score([face((500, 200, 300, 300))], image)
+    turned = score_frames.face_score([face((500, 200, 300, 300), 0.9)], image)
     assert large > small
     assert large > turned
 
 
-def test_focus_absent_scores_zero():
-    other = face((500, 200, 300, 300), [0, 1])
-    assert score_frames.face_score([other], noise(), [1, 0]) == 0.0
-
-
 def test_no_faces_scores_zero():
     image = np.zeros((720, 1280, 3), np.uint8)
-    assert score_frames.face_score([], image, None) == 0.0
+    assert score_frames.face_score([], image) == 0.0
 
 
 def test_quantize_absorbs_jitter():
@@ -81,33 +70,79 @@ def test_frontality_is_neutral_for_unknown_layouts():
     assert score_frames.frontality([{"x": 0, "y": 0}] * 68) == 0.5
 
 
-def test_score_frames_keeps_only_times_and_scores():
+def test_score_frames_keeps_face_boxes():
     image = noise()
     values = {
         "detections": [
-            {"faces": [face((500, 200, 300, 300), [1, 0])]},
+            {"faces": [face((500, 200, 300, 300))]},
             {"faces": []},
         ]
         * 3,
-        "start_time": 12.0,
-        "end_time": 13.0,
+        "frame_times": [12.0, 12.5, 13.0, 13.5, 14.0, 14.5],
         "delay": 2.0,
-        "focus_embedding": None,
     }
     scores = score_frames.score_chunk(values, [image] * 6)
-    assert [sample["time"] for sample in scores] == [10.0, 10.25, 10.5, 10.75]
-    assert set(scores[0]) == {"time", "score"}
+    assert [sample["time"] for sample in scores] == [
+        10.0,
+        10.5,
+        11.0,
+        11.5,
+        12.0,
+        12.5,
+    ]
+    height, width = image.shape[:2]
+    assert set(scores[0]) == {"time", "score", "face", "faces", "aspect"}
     assert scores[0]["score"] > 0
+    assert scores[0]["face"] == {
+        "x": 500 / width,
+        "y": 200 / height,
+        "width": 300 / width,
+        "height": 300 / height,
+    }
+    assert scores[0]["aspect"] == width / height
     assert scores[1]["score"] == 0.0
+    assert scores[1]["face"] is None
+
+
+def test_score_frames_keeps_all_face_boxes():
+    image = noise()
+    height, width = image.shape[:2]
+    values = {
+        "detections": [
+            {
+                "faces": [
+                    face((500, 200, 300, 300)),
+                    face((100, 100, 50, 60)),
+                ]
+            },
+            {"faces": []},
+        ],
+        "frame_times": [12.0, 12.5],
+        "delay": 2.0,
+    }
+    scores = score_frames.score_chunk(values, [image] * 2)
+    assert scores[0]["faces"] == [
+        {
+            "x": 500 / width,
+            "y": 200 / height,
+            "width": 300 / width,
+            "height": 300 / height,
+        },
+        {
+            "x": 100 / width,
+            "y": 100 / height,
+            "width": 50 / width,
+            "height": 60 / height,
+        },
+    ]
+    assert scores[1]["faces"] == []
 
 
 def chunk_values(detections):
     return {
         "detections": detections,
-        "start_time": 12.0,
-        "end_time": 22.0,
+        "frame_times": [12.0],
         "delay": 2.0,
-        "focus_embedding": None,
     }
 
 
@@ -118,7 +153,7 @@ def test_score_frames_returns_empty_list_for_empty_chunk():
 
 def test_score_frames_accepts_single_frame_detection():
     image = noise()
-    detection = {"faces": [face((500, 200, 300, 300), [1, 0])]}
+    detection = {"faces": [face((500, 200, 300, 300))]}
     single = score_frames.score_chunk(chunk_values(detection), [image])
     listed = score_frames.score_chunk(chunk_values([detection]), [image])
     assert single == listed
@@ -163,7 +198,7 @@ def run_chunk(compose, tmp_path, frames, detector):
             },
         },
         {
-            "id": "face-analyzer",
+            "id": "face-detector",
             "type": "shell",
             "action": detector,
         },
@@ -183,12 +218,18 @@ def run_chunk(compose, tmp_path, frames, detector):
         encoding="utf-8",
     )
     output = tmp_path / "output.json"
+    times = [index * 0.5 for index in range(len(frames))]
     values = {
-        "video": json.dumps([str(frame) for frame in frames]),
+        "video": json.dumps(
+            {
+                "frames": [str(frame) for frame in frames],
+                "frame_times": times,
+            }
+        ),
         "start_time": 0.0,
         "end_time": 1.0,
+        "beat_times": times,
         "delay": 0.0,
-        "focus_embedding": None,
     }
     subprocess.run(
         [
@@ -250,12 +291,26 @@ def test_chunk_without_frames_skips_face_detection(compose, tmp_path):
     assert run_chunk(compose, tmp_path, [], detector) is None
 
 
+def test_sample_face_frames_removes_partial_frames(monkeypatch, tmp_path):
+    def partial(target, width, height, path):
+        path.write_bytes(b"P6")
+        return None
+
+    monkeypatch.setattr(sample_face_frames, "FRAME_DIRECTORY", str(tmp_path))
+    monkeypatch.setattr(sample_face_frames, "sample_frame", partial)
+    sampled = sample_face_frames.sample_face_frames(
+        [{"video": "camera.mp4", "start_time": 0.0}], 64, 64
+    )
+    assert sampled == {"frames": [None]}
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_group_faces_groups_chunk_scores_by_camera():
     values = {
         "targets": [{"camera": c} for c in [1, 0, 1, 0]],
         "scores": [
             [{"time": 20.0, "score": 0.5}],
-            [{"time": 0.0, "score": 0.1}],
+            [{"time": 0.0, "score": 0.1, "face": None, "aspect": 1.5}],
             [{"time": 10.0, "score": 0.2}],
             None,
         ],
@@ -265,6 +320,6 @@ def test_group_faces_groups_chunk_scores_by_camera():
         values["targets"], values["scores"], values["tracks"]
     )
     assert faces == [
-        [{"time": 0.0, "score": 0.1}],
+        [{"time": 0.0, "score": 0.1, "face": None, "aspect": 1.5}],
         [{"time": 10.0, "score": 0.2}, {"time": 20.0, "score": 0.5}],
     ]

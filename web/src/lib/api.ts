@@ -34,7 +34,6 @@ export interface FileDefaults {
 export interface Api {
   linkDefaults: (url: string) => Promise<LinkDefaults>
   fileDefaults: (file: File) => Promise<FileDefaults>
-  uploadFile: (file: File) => Promise<string>
   startPlan: (input: unknown) => Promise<StartedTask>
   startRender: (input: unknown) => Promise<StartedTask>
   watchTask: (
@@ -85,24 +84,19 @@ export function createApi(baseUrl?: string): Api {
     return final.output
   }
 
-  async function resolveFile(file: File, withThumbnail: boolean): Promise<FileDefaults> {
-    const opaque = new File([file], file.name, { type: 'application/octet-stream' })
-    const output = await runToCompletion('resolve-file-defaults', {
-      file: socket.streamFile(opaque),
-      format: fileExtension(file.name),
-      with_thumbnail: withThumbnail,
-    })
-
-    return output as FileDefaults
-  }
-
   return {
     linkDefaults: async (url) =>
       (await runToCompletion('resolve-link-defaults', { url })) as LinkDefaults,
 
-    fileDefaults: (file) => resolveFile(file, true),
+    fileDefaults: async (file) => {
+      const opaque = new File([file], file.name, { type: 'application/octet-stream' })
+      const output = await runToCompletion('resolve-file-defaults', {
+        file: socket.streamFile(opaque),
+        format: fileExtension(file.name),
+      })
 
-    uploadFile: async (file) => (await resolveFile(file, false)).path,
+      return output as FileDefaults
+    },
 
     startPlan: (input) => socket.runWorkflow(PLAN_WORKFLOW_ID, input),
 

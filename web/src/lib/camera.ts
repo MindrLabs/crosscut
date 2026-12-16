@@ -1,16 +1,35 @@
-import { CUT_SPEED_PRESETS, type CutSpeed, type GlowLevel } from './cut.ts'
+import { CUT_SPEED_PRESETS, type CutSpeed, type DissolveLevel, type GlowLevel } from './cut.ts'
 import { messages } from './i18n.ts'
 
 export const RATIOS = ['16:9', '4:3', '1:1', '3:4', '9:16'] as const
 
 export type Ratio = (typeof RATIOS)[number]
 
-export const RESOLUTIONS: Record<Ratio, readonly [number, number]> = {
-  '16:9': [1280, 720],
-  '4:3': [960, 720],
-  '1:1': [720, 720],
-  '3:4': [720, 960],
-  '9:16': [720, 1280],
+const RATIO_TERMS: Record<Ratio, readonly [number, number]> = {
+  '16:9': [16, 9],
+  '4:3': [4, 3],
+  '1:1': [1, 1],
+  '3:4': [3, 4],
+  '9:16': [9, 16],
+}
+
+export const RESOLUTIONS = [720, 1080, 2160] as const
+
+export type Resolution = (typeof RESOLUTIONS)[number]
+
+export const DEFAULT_RESOLUTION: Resolution = 720
+
+export const RESOLUTION_LABELS: Record<Resolution, string> = {
+  720: '720p',
+  1080: '1080p',
+  2160: '4K',
+}
+
+export function frameSize(ratio: Ratio, resolution: Resolution): readonly [number, number] {
+  const [horizontal, vertical] = RATIO_TERMS[ratio]
+  const scale = resolution / Math.min(horizontal, vertical)
+
+  return [horizontal * scale, vertical * scale]
 }
 
 export const MINIMUM_CAMERA_COUNT = 2
@@ -37,7 +56,7 @@ export interface RenderInput {
   min_bars: number
   max_bars: number
   glow_intensity: GlowLevel
-  focus_images?: string[]
+  dissolve_duration: DissolveLevel
 }
 
 export function createCamera(id: string): Camera {
@@ -65,11 +84,12 @@ export function sourceText(source: Source | null): string {
 export function renderInput(
   cameras: readonly Camera[],
   ratio: Ratio,
+  resolution: Resolution,
   cutSpeed: CutSpeed,
   glowLevel: GlowLevel,
-  focusImages: readonly string[] = [],
+  dissolveLevel: DissolveLevel,
 ): RenderInput {
-  const [width, height] = RESOLUTIONS[ratio]
+  const [width, height] = frameSize(ratio, resolution)
   const { minBars, maxBars } = CUT_SPEED_PRESETS[cutSpeed]
 
   return {
@@ -82,6 +102,6 @@ export function renderInput(
     min_bars: minBars,
     max_bars: maxBars,
     glow_intensity: glowLevel,
-    ...(focusImages.length ? { focus_images: [...focusImages] } : {}),
+    dissolve_duration: dissolveLevel,
   }
 }

@@ -20,6 +20,7 @@ const INPUT: RenderInput = {
   min_bars: 2,
   max_bars: 4,
   glow_intensity: 0.3,
+  dissolve_duration: 0.2,
 }
 
 interface Watch {
@@ -33,7 +34,6 @@ function fakeApi() {
   const api = {
     linkDefaults: vi.fn(),
     fileDefaults: vi.fn(),
-    uploadFile: vi.fn(),
     startPlan: vi.fn(async () => ({ task_id: 'plan-1', status: 'processing' })),
     startRender: vi.fn(async () => ({ task_id: 'render-1', status: 'processing' })),
     watchTask: vi.fn(
@@ -74,14 +74,13 @@ describe('useRender', () => {
     )
 
     await waitFor(() =>
-      expect(api.startRender).toHaveBeenCalledWith({ plan: PLAN, glow_intensity: 0.3 }),
+      expect(api.startRender).toHaveBeenCalledWith({
+        plan: PLAN,
+        glow_intensity: 0.3,
+        dissolve_duration: 0.2,
+      }),
     )
-    await waitFor(() =>
-      expect(result.current.progress.segments.map((segment) => segment.cameraNumber)).toEqual([
-        '2',
-        '3',
-      ]),
-    )
+    await waitFor(() => expect(result.current.progress.segmentCount).toBe(2))
 
     const render = await watched(watches, 'render-1')
     act(() => render.finish({ status: 'completed', output: { url: '/output/a.mp4' } }))
@@ -125,7 +124,7 @@ describe('useRender', () => {
     act(() => void result.current.reattach())
     await watched(watches, 'render-1')
 
-    expect(result.current.progress.segments).toHaveLength(2)
+    expect(result.current.progress.segmentCount).toBe(2)
     expect(result.current.progress.reattached).toBe(true)
     expect(api.startPlan).not.toHaveBeenCalled()
   })
@@ -146,7 +145,12 @@ describe('useRender', () => {
     )
 
     expect(result.current.progress.lines).toEqual([
-      { key: 'detect-cut-plan/track-beats', label: '박자 찾기', status: 'running' },
+      {
+        key: 'detect-cut-plan/track-beats',
+        label: '박자 찾기',
+        status: 'running',
+        startedAt: expect.any(Number),
+      },
     ])
   })
 })

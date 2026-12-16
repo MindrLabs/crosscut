@@ -13,26 +13,40 @@ function event(
 }
 
 function apply(...events: JobEvent[]) {
-  return events.reduce(applyJobEvent, emptyProgress())
+  return events.reduce(
+    (progress, current, index) => applyJobEvent(progress, current, index * 1000),
+    emptyProgress(),
+  )
 }
 
 describe('applyJobEvent', () => {
   it('adds a line when a listed job starts', () => {
-    const next = apply(event('render-cut-edit', 'publish', 'started'))
+    const next = apply(event('render-cut-edit', 'lay-soundtrack', 'started'))
 
     expect(next.lines).toEqual([
-      { key: 'render-cut-edit/publish', label: '저장', status: 'running' },
+      {
+        key: 'render-cut-edit/lay-soundtrack',
+        label: '소리 입히기',
+        status: 'running',
+        startedAt: 0,
+      },
     ])
   })
 
-  it('marks the line done with its elapsed seconds', () => {
+  it('marks the line done', () => {
     const next = apply(
       event('detect-cut-plan', 'track-beats', 'started'),
-      event('detect-cut-plan', 'track-beats', 'completed', { elapsed: 8.2 }),
+      event('detect-cut-plan', 'track-beats', 'completed'),
     )
 
     expect(next.lines).toEqual([
-      { key: 'detect-cut-plan/track-beats', label: '박자 찾기', status: 'done', elapsed: 8.2 },
+      {
+        key: 'detect-cut-plan/track-beats',
+        label: '박자 찾기',
+        status: 'done',
+        startedAt: 0,
+        endedAt: 1000,
+      },
     ])
   })
 
@@ -51,8 +65,8 @@ describe('applyJobEvent', () => {
 
   it('does not duplicate a line for a repeated start', () => {
     const next = apply(
-      event('plan-crosscut', 'resolve-cameras', 'started'),
-      event('plan-crosscut', 'resolve-cameras', 'started'),
+      event('plan-crosscut', 'prepare-cameras', 'started'),
+      event('plan-crosscut', 'prepare-cameras', 'started'),
     )
 
     expect(next.lines).toHaveLength(1)
@@ -70,7 +84,7 @@ describe('applyJobEvent', () => {
 })
 
 describe('withPlan', () => {
-  it('builds timeline segments from the plan', () => {
+  it('counts the planned cuts', () => {
     const next = withPlan(emptyProgress(), {
       segments: [
         { source_index: 0, start_time: 1, end_time: 3 },
@@ -78,25 +92,7 @@ describe('withPlan', () => {
       ],
     })
 
-    expect(next.segments).toEqual([
-      { cameraNumber: '1', duration: 2 },
-      { cameraNumber: '3', duration: 1.5 },
-    ])
-  })
-
-  it('numbers segments by the editor camera when a camera failed', () => {
-    const next = withPlan(
-      emptyProgress(),
-      {
-        segments: [
-          { source_index: 0, start_time: 0, end_time: 1 },
-          { source_index: 1, start_time: 1, end_time: 2 },
-        ],
-      },
-      ['uploads/a.mp4', null, 'uploads/c.mp4'],
-    )
-
-    expect(next.segments.map((segment) => segment.cameraNumber)).toEqual(['1', '3'])
+    expect(next.segmentCount).toBe(2)
   })
 })
 
@@ -115,6 +111,7 @@ describe('progressLabel', () => {
       key: 'render-cut-edit/render-segments',
       label: '컷 렌더',
       status: 'running' as const,
+      startedAt: 0,
     }
 
     expect(progressLabel(progress, line)).toBe('컷 렌더 12/40')

@@ -2,13 +2,18 @@ import { useEffect } from 'react'
 
 import { CameraEditor } from './features/CameraEditor.tsx'
 import { CameraList } from './features/CameraList.tsx'
-import { FocusEditor } from './features/FocusEditor.tsx'
-import { FocusRow } from './features/FocusRow.tsx'
 import { RenderPanel } from './features/RenderPanel.tsx'
 import { isRenderBusy, useRender, type RenderController } from './features/useRender.ts'
 import type { Api } from './lib/api.ts'
-import { RATIOS } from './lib/camera.ts'
-import { CUT_SPEEDS, CUT_SPEED_PRESETS, GLOW_LABELS, GLOW_LEVELS, cutSpeedHint } from './lib/cut.ts'
+import { RATIOS, RESOLUTIONS, RESOLUTION_LABELS } from './lib/camera.ts'
+import {
+  CUT_SPEEDS,
+  CUT_SPEED_PRESETS,
+  DISSOLVE_LABELS,
+  DISSOLVE_LEVELS,
+  GLOW_LABELS,
+  GLOW_LEVELS,
+} from './lib/cut.ts'
 import { messages } from './lib/i18n.ts'
 import { StoreContext, createAppStore, useStore, type AppStore } from './store/useStore.ts'
 
@@ -31,7 +36,6 @@ interface ChoiceGroupProps<Value extends string | number> {
   options: readonly { value: Value; label: string }[]
   selected: Value
   labelClassName: string
-  hint?: string
   onSelect: (value: Value) => void
 }
 
@@ -41,7 +45,6 @@ function ChoiceGroup<Value extends string | number>({
   options,
   selected,
   labelClassName,
-  hint,
   onSelect,
 }: ChoiceGroupProps<Value>) {
   const labelId = `${name}-label`
@@ -66,7 +69,6 @@ function ChoiceGroup<Value extends string | number>({
           </label>
         ))}
       </div>
-      {hint && <p className="small ko choice-group__hint">{hint}</p>}
     </div>
   )
 }
@@ -78,15 +80,26 @@ const CUT_SPEED_OPTIONS = CUT_SPEEDS.map((value) => ({
 
 const GLOW_OPTIONS = GLOW_LEVELS.map((value) => ({ value, label: GLOW_LABELS[value] }))
 
+const DISSOLVE_OPTIONS = DISSOLVE_LEVELS.map((value) => ({
+  value,
+  label: DISSOLVE_LABELS[value],
+}))
+
 const RATIO_OPTIONS = RATIOS.map((value) => ({ value, label: value }))
+
+const RESOLUTION_OPTIONS = RESOLUTIONS.map((value) => ({ value, label: RESOLUTION_LABELS[value] }))
 
 export function RenderControls({ render }: { render: RenderController }) {
   const ratio = useStore((state) => state.ratio)
   const setRatio = useStore((state) => state.setRatio)
+  const resolution = useStore((state) => state.resolution)
+  const setResolution = useStore((state) => state.setResolution)
   const cutSpeed = useStore((state) => state.cutSpeed)
   const setCutSpeed = useStore((state) => state.setCutSpeed)
   const glowLevel = useStore((state) => state.glowLevel)
   const setGlowLevel = useStore((state) => state.setGlowLevel)
+  const dissolveLevel = useStore((state) => state.dissolveLevel)
+  const setDissolveLevel = useStore((state) => state.setDissolveLevel)
   const prepareRender = useStore((state) => state.prepareRender)
   const busy = isRenderBusy(render.view)
 
@@ -98,7 +111,6 @@ export function RenderControls({ render }: { render: RenderController }) {
         options={CUT_SPEED_OPTIONS}
         selected={cutSpeed}
         labelClassName="ko"
-        hint={cutSpeedHint(cutSpeed)}
         onSelect={setCutSpeed}
       />
       <ChoiceGroup
@@ -110,12 +122,28 @@ export function RenderControls({ render }: { render: RenderController }) {
         onSelect={setGlowLevel}
       />
       <ChoiceGroup
+        label={messages.app.dissolve}
+        name="dissolve"
+        options={DISSOLVE_OPTIONS}
+        selected={dissolveLevel}
+        labelClassName="ko"
+        onSelect={setDissolveLevel}
+      />
+      <ChoiceGroup
         label={messages.app.ratio}
         name="ratio"
         options={RATIO_OPTIONS}
         selected={ratio}
         labelClassName="numeric"
         onSelect={setRatio}
+      />
+      <ChoiceGroup
+        label={messages.app.resolution}
+        name="resolution"
+        options={RESOLUTION_OPTIONS}
+        selected={resolution}
+        labelClassName="numeric"
+        onSelect={setResolution}
       />
       <button
         type="button"
@@ -139,7 +167,6 @@ export function RenderControls({ render }: { render: RenderController }) {
 function Workspace({ api }: { api: Api }) {
   const render = useRender({ api })
   const { reattach } = render
-  const focusSelected = useStore((state) => state.selection?.kind === 'focus')
 
   useEffect(() => {
     void reattach()
@@ -150,14 +177,10 @@ function Workspace({ api }: { api: Api }) {
       <aside className="ledger__list" aria-label={messages.app.composition}>
         <div className="heading brand">Crosscut</div>
         <CameraList />
-        <FocusRow />
         <RenderControls render={render} />
       </aside>
-      <section
-        className="ledger__editor"
-        aria-label={focusSelected ? messages.app.focusEditor : messages.app.cameraEditor}
-      >
-        {focusSelected ? <FocusEditor /> : <CameraEditor />}
+      <section className="ledger__editor" aria-label={messages.app.cameraEditor}>
+        <CameraEditor />
         <RenderPanel render={render} />
       </section>
     </div>

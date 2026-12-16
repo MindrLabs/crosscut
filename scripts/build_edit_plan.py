@@ -1,8 +1,12 @@
+import bisect
+import itertools
 import json
+import math
 import sys
 
 import numpy as np
 from sampling import ANALYSIS_FRAME_RATE
+from score_frames import quantize
 
 BEATS_PER_BAR = 4
 LOCAL_BEATS = 16
@@ -10,7 +14,13 @@ EVENT_FLOORS = {"zoom": 0.05, "pan": 0.15, "score": 0.3}
 QUIET_SECONDS = 1.0
 QUIET_RATIO = 0.5
 EVENT_GAP = 2.0
-MAXIMUM_STEP = 1.5 / ANALYSIS_FRAME_RATE + 1e-6
+MOTION_STEP = 1.0 / ANALYSIS_FRAME_RATE
+GAP_STEPS = 1.5
+FACELESS_RANK = 0.25
+ONE_SIDED_RANK = 0.75
+UNMATCHED_RANK = 0.5
+FACE_PARTS = 2
+LAYOUT_PARTS = 4
 
 
 def group_faces(targets, scores, tracks):
@@ -33,32 +43,12 @@ def covering_piece(track, start_time, end_time):
     return None
 
 
-def pick_source(tracks, next_index, previous_index, start_time, end_time):
-    count = len(tracks)
-    order = [(next_index + step) % count for step in range(count)]
-    order = [index for index in order if index != previous_index]
-    order.append(previous_index)
-
-    for index in order:
-        if index is None:
-            continue
-
-        piece = covering_piece(tracks[index], start_time, end_time)
-
-        if piece:
-            return index, piece
-
-    return 0, tracks[0][0]
-
-
-def runs(values):
+def runs(values, step):
     grouped = []
+    maximum_gap = GAP_STEPS * step + 1e-6
 
     for sample in values:
-        if (
-            grouped
-            and sample["time"] - grouped[-1][-1]["time"] <= MAXIMUM_STEP
-        ):
+        if grouped and sample["time"] - grouped[-1][-1]["time"] <= maximum_gap:
             grouped[-1].append(sample)
         else:
             grouped.append([sample])
@@ -66,10 +56,10 @@ def runs(values):
     return grouped
 
 
-def smooth(values, key):
+def smooth(values, key, step):
     smoothed = []
 
-    for run in runs(values):
+    for run in runs(values, step):
         if len(run) < 2:
             continue
 
@@ -106,6 +96,24 @@ def event_onsets(values, key, threshold):
     return onsets
 
 
+def event_end(values, key, onset_time, threshold):
+    end_time = onset_time
+
+    for sample in values:
+        if sample["time"] <= onset_time:
+            continue
+
+        if sample["time"] - end_time > QUIET_SECONDS + 1e-6:
+            break
+
+        end_time = sample["time"]
+
+        if sample[key] <= QUIET_RATIO * threshold:
+            break
+
+    return end_time
+
+
 def spaced(events):
     kept = []
 
@@ -120,7 +128,7 @@ def spaced(events):
     return sorted(kept, key=lambda event: event["time"])
 
 
-def camera_events(motion, faces, sensitivity):
+def event_series(motion, faces, sensitivity, beat_duration):
     rank = 95.0 - sensitivity * 45.0
     zooms = smooth(
         [
@@ -128,6 +136,7 @@ def camera_events(motion, faces, sensitivity):
             for sample in motion
         ],
         "zoom",
+        MOTION_STEP,
     )
     pans = smooth(
         [
@@ -135,44 +144,284 @@ def camera_events(motion, faces, sensitivity):
             for sample in motion
         ],
         "pan",
+        MOTION_STEP,
     )
-    scores = smooth(faces, "score")
+    scores = smooth(faces, "score", beat_duration)
     series = [
         (zooms, "zoom", [zoom["zoom"] for zoom in zooms if zoom["zoom"] > 0]),
         (pans, "pan", [pan["pan"] for pan in pans]),
         (scores, "score", [score["score"] for score in scores]),
     ]
+    return [
+        (
+            samples,
+            key,
+            max(float(np.percentile(values, rank)), EVENT_FLOORS[key]),
+        )
+        for samples, key, values in series
+        if values
+    ]
+
+
+def shot_cut_between(shot_cuts, low, high):
+    return any(low <= shot_cut <= high for shot_cut in shot_cuts)
+
+
+def touches_shot_cut(event, shot_cuts, reach):
+    return shot_cut_between(
+        shot_cuts, event["time"] - reach, event["end_time"]
+    )
+
+
+def series_events(series, shot_cuts=(), reach=0.0):
     events = []
 
-    for samples, key, values in series:
-        if not values:
-            continue
-
-        threshold = max(float(np.percentile(values, rank)), EVENT_FLOORS[key])
+    for samples, key, threshold in series:
         events.extend(
-            {"time": onset["time"], "score": onset["score"] / threshold}
+            {
+                "time": onset["time"],
+                "end_time": event_end(samples, key, onset["time"], threshold),
+                "score": onset["score"] / threshold,
+            }
             for onset in event_onsets(samples, key, threshold)
         )
 
-    return spaced(events)
+    return spaced(
+        [
+            event
+            for event in events
+            if not touches_shot_cut(event, shot_cuts, reach)
+        ]
+    )
 
 
-def event_score(events, beat_time, beat_duration):
+def event_score(events, start_time, beat_time, beat_duration):
     scores = [
         event["score"]
         for event in events
-        if abs(event["time"] - beat_time) <= beat_duration / 2
+        if start_time <= event["time"]
+        and beat_time - beat_duration < event["end_time"] <= beat_time
     ]
     return max(scores, default=None)
 
 
-def build_plan(values):
+def ranker(values):
+    pool = sorted(values)
+
+    def rank(value):
+        if not pool:
+            return 0.5
+
+        below = bisect.bisect_left(pool, value)
+        equal = bisect.bisect_right(pool, value) - below
+        return (below + equal / 2) / len(pool)
+
+    return rank
+
+
+def visible_face(face, aspect, target_aspect):
+    if face is None:
+        return None
+
+    x, y = face["x"], face["y"]
+    width, height = face["width"], face["height"]
+
+    if aspect > target_aspect:
+        share = target_aspect / aspect
+        x = (x - (1 - share) / 2) / share
+        width /= share
+    else:
+        share = aspect / target_aspect
+        y = (y - (1 - share) / 2) / share
+        height /= share
+
+    if not (0 <= x + width / 2 <= 1 and 0 <= y + height / 2 <= 1):
+        return None
+
+    return {"x": x, "y": y, "width": width, "height": height}
+
+
+def sample_time(sample):
+    return sample["time"]
+
+
+def samples_between(samples, start_time, end_time):
+    low = bisect.bisect_left(samples, start_time, key=sample_time)
+    high = bisect.bisect_right(samples, end_time, key=sample_time)
+    return samples[low:high]
+
+
+def same_shot_nearest(samples, time, reach, shot_cuts):
+    closest = None
+
+    for sample in samples_between(samples, time - reach, time + reach):
+        low, high = sorted((sample["time"], time))
+
+        if any(low < shot_cut < high for shot_cut in shot_cuts):
+            continue
+
+        if closest is None or abs(sample["time"] - time) < abs(
+            closest["time"] - time
+        ):
+            closest = sample
+
+    return closest
+
+
+def face_layout(faces, aspect, target_aspect):
+    visible = [
+        face
+        for face in (
+            visible_face(face, aspect, target_aspect) for face in faces
+        )
+        if face is not None and face["width"] * face["height"] > 0
+    ]
+
+    if not visible:
+        return None
+
+    left = min(face["x"] for face in visible)
+    top = min(face["y"] for face in visible)
+    right = max(face["x"] + face["width"] for face in visible)
+    bottom = max(face["y"] + face["height"] for face in visible)
+    return {
+        "count": len(visible),
+        "area": sum(
+            math.log(face["width"] * face["height"]) for face in visible
+        )
+        / len(visible),
+        "hull": {
+            "x": left,
+            "y": top,
+            "width": right - left,
+            "height": bottom - top,
+        },
+    }
+
+
+def layout_distance(outgoing, incoming):
+    return (
+        quantize(abs(incoming["count"] - outgoing["count"])),
+        quantize(abs(incoming["area"] - outgoing["area"])),
+    ) + continuity(outgoing["hull"], incoming["hull"])
+
+
+def continuity(outgoing, incoming):
+    if outgoing is None or incoming is None:
+        return None
+
+    outgoing_area = outgoing["width"] * outgoing["height"]
+    incoming_area = incoming["width"] * incoming["height"]
+
+    if outgoing_area <= 0 or incoming_area <= 0:
+        return None
+
+    distance = math.hypot(
+        incoming["x"]
+        + incoming["width"] / 2
+        - outgoing["x"]
+        - outgoing["width"] / 2,
+        incoming["y"]
+        + incoming["height"] / 2
+        - outgoing["y"]
+        - outgoing["height"] / 2,
+    )
+    return (
+        quantize(abs(math.log(incoming_area / outgoing_area))),
+        quantize(distance),
+    )
+
+
+def pan_vector(motion, start_time, end_time):
+    inside = [
+        sample
+        for sample in samples_between(motion, start_time, end_time)
+        if "pan_x" in sample and "pan_y" in sample
+    ]
+
+    if not inside:
+        return None
+
+    return (
+        sum(sample["pan_x"] for sample in inside) / len(inside),
+        sum(sample["pan_y"] for sample in inside) / len(inside),
+    )
+
+
+def opposite_pans(
+    outgoing_pan, incoming_pan, outgoing_threshold, incoming_threshold
+):
+    if outgoing_pan is None or incoming_pan is None:
+        return False
+
+    return (
+        math.hypot(*outgoing_pan) >= outgoing_threshold
+        and math.hypot(*incoming_pan) >= incoming_threshold
+        and outgoing_pan[0] * incoming_pan[0]
+        + outgoing_pan[1] * incoming_pan[1]
+        < 0
+    )
+
+
+def cut_grid(beats, beat_duration):
+    points = [
+        {"time": beat["time"], "beat": index}
+        for index, beat in enumerate(beats)
+    ]
+    points.extend(
+        {"time": (earlier["time"] + later["time"]) / 2, "beat": None}
+        for earlier, later in itertools.pairwise(beats)
+        if later["time"] - earlier["time"] <= GAP_STEPS * beat_duration
+    )
+    return sorted(points, key=sample_time)
+
+
+def accents(beats):
+    values = []
+
+    for index, beat in enumerate(beats):
+        nearby = beats[max(0, index - LOCAL_BEATS) : index + LOCAL_BEATS + 1]
+        window = sorted(other["strength"] for other in nearby)
+        values.append(beat["strength"] - window[len(window) // 2])
+
+    return values
+
+
+def highlight_key(event, accent):
+    if event is not None:
+        return (1, event)
+
+    if accent is not None:
+        return (0, accent)
+
+    return None
+
+
+def add_cost(cost, relaxed, repeated, highlight, continuity, rotation):
+    return (
+        cost[0] + relaxed,
+        cost[1] + repeated,
+        cost[2] - highlight,
+        cost[3] - continuity,
+        cost[4] + rotation,
+    )
+
+
+def rank_points(rank):
+    return round((rank - 0.5) * 10000)
+
+
+def previous_order(item):
+    return (item[1]["cost"], -1 if item[0] is None else item[0])
+
+
+def plan_cuts(values):
     start_time = values["start_time"]
     end_time = values["end_time"]
     frame_rate = values["frame_rate"]
     tracks = values["tracks"]
-    videos = values["videos"]
     beat_duration = values["beat_duration"]
+    cameras = range(len(tracks))
     minimum_bars = max(1, values["min_bars"])
     maximum_bars = max(minimum_bars, values["max_bars"])
     bar_duration = BEATS_PER_BAR * beat_duration
@@ -180,138 +429,477 @@ def build_plan(values):
     minimum_gap = minimum_bars * bar_duration - half_frame
     maximum_gap = maximum_bars * bar_duration + half_frame
     minimum_bar = bar_duration - half_frame
-    beats = sorted(values["beats"], key=lambda beat: beat["time"])
-    events = [
-        camera_events(motion, faces, values["sensitivity"])
+    half_beat = beat_duration / 2
+    target_aspect = values["target_width"] / values["target_height"]
+    beats = sorted(values["beats"], key=sample_time)
+    beat_accents = accents(beats)
+    points = cut_grid(beats, beat_duration)
+    times = [point["time"] for point in points]
+    cut_times = [
+        start_time + round((time - start_time) * frame_rate) / frame_rate
+        for time in times
+    ]
+    series = [
+        event_series(motion, faces, values["sensitivity"], beat_duration)
         for motion, faces in zip(
             values["motion"], values["faces"], strict=True
         )
     ]
-
-    def snap(time):
-        frames = round((time - start_time) * frame_rate)
-        return start_time + frames / frame_rate
-
-    def accent(index):
-        nearby = beats[max(0, index - LOCAL_BEATS) : index + LOCAL_BEATS + 1]
-        window = sorted(beat["strength"] for beat in nearby)
-        return beats[index]["strength"] - window[len(window) // 2]
-
-    def candidate(index, current):
-        cut_time = snap(beats[index]["time"])
-        source_index, piece = pick_source(
-            tracks, current + 1, current, cut_time, cut_time + minimum_gap
-        )
-        return {
-            "index": index,
-            "time": cut_time,
-            "source_index": source_index,
-            "piece": piece,
-            "score": (
-                None
-                if source_index == current
-                else event_score(events[source_index], cut_time, beat_duration)
-            ),
-        }
-
-    scores = [accent(index) for index in range(len(beats))]
-    source_index, piece = pick_source(
-        tracks, 0, None, start_time, start_time + minimum_gap
-    )
-    cuts = [
-        {
-            "time": start_time,
-            "source_index": source_index,
-            "piece": piece,
-            "is_event": False,
-        }
+    shot_cuts = values.get("shot_cuts") or [[] for _ in tracks]
+    events = [
+        series_events(camera_series, camera_cuts, beat_duration)
+        for camera_series, camera_cuts in zip(series, shot_cuts, strict=True)
+    ]
+    thresholds = [
+        {key: threshold for _, key, threshold in camera_series}
+        for camera_series in series
     ]
 
-    while True:
-        current = cuts[-1]
-        previous = current["time"]
-        piece_end = current["piece"]["end_time"]
-        window = [
-            index
-            for index, beat in enumerate(beats)
-            if previous + minimum_gap <= beat["time"] <= previous + maximum_gap
-            and end_time - beat["time"] >= minimum_gap
-        ]
-
-        if not window:
-            break
-
-        clipped = [
-            index
-            for index in window
-            if snap(beats[index]["time"]) <= piece_end
-        ]
-        shortened = [
-            index
-            for index, beat in enumerate(beats)
-            if previous + minimum_bar <= beat["time"]
-            and snap(beat["time"]) <= piece_end
-            and end_time - beat["time"] >= minimum_gap
-        ]
-
-        if clipped:
-            candidates = [
-                candidate(index, current["source_index"]) for index in clipped
-            ]
-            event_candidates = [
-                item for item in candidates if item["score"] is not None
-            ]
-
-            if event_candidates:
-                best = max(event_candidates, key=lambda item: item["score"])
-            else:
-                best = max(candidates, key=lambda item: scores[item["index"]])
-        elif shortened:
-            best = {
-                **candidate(shortened[-1], current["source_index"]),
-                "score": None,
-            }
-        else:
-            index = max(window, key=lambda index: scores[index])
-            before = cuts[-2]["source_index"] if len(cuts) > 1 else None
-            source_index, current["piece"] = pick_source(
-                tracks,
-                0 if before is None else before + 1,
-                before,
-                previous,
-                snap(beats[index]["time"]),
-            )
-
-            if source_index != current["source_index"]:
-                current["source_index"] = source_index
-                current["is_event"] = False
-
-            best = {
-                **candidate(index, current["source_index"]),
-                "score": None,
-            }
-
-        cuts.append(
-            {
-                "time": best["time"],
-                "source_index": best["source_index"],
-                "piece": best["piece"],
-                "is_event": best["score"] is not None,
-            }
+    def faces_of(camera, index):
+        sample = same_shot_nearest(
+            values["faces"][camera], times[index], half_beat, shot_cuts[camera]
         )
 
-    last = cuts[-1]
-    before = cuts[-2]["source_index"] if len(cuts) > 1 else None
-    source_index, last["piece"] = pick_source(
-        tracks, last["source_index"], before, last["time"], end_time
+        if sample is None or sample.get("aspect") is None:
+            return None, None
+
+        aspect = sample["aspect"]
+        face = sample.get("face")
+        faces = sample.get("faces")
+
+        if faces is None:
+            faces = [face] if face else []
+
+        return (
+            visible_face(face, aspect, target_aspect),
+            face_layout(faces, aspect, target_aspect),
+        )
+
+    point_indexes = range(len(points))
+    sampled = [
+        [faces_of(camera, index) for index in point_indexes]
+        for camera in cameras
+    ]
+    faces_at = [[face for face, _ in row] for row in sampled]
+    layouts_at = [[layout for _, layout in row] for row in sampled]
+    pans_before = [
+        [
+            pan_vector(
+                values["motion"][camera],
+                times[index] - half_beat,
+                times[index],
+            )
+            for index in point_indexes
+        ]
+        for camera in cameras
+    ]
+    pans_after = [
+        [
+            pan_vector(
+                values["motion"][camera],
+                times[index],
+                times[index] + half_beat,
+            )
+            for index in point_indexes
+        ]
+        for camera in cameras
+    ]
+    pan_limits = [
+        thresholds[camera].get("pan", math.inf) for camera in cameras
+    ]
+    incoming_pieces = [
+        [
+            covering_piece(
+                tracks[camera],
+                cut_times[index],
+                cut_times[index] + minimum_gap,
+            )
+            for index in point_indexes
+        ]
+        for camera in cameras
+    ]
+    point_accents = [
+        None if point["beat"] is None else beat_accents[point["beat"]]
+        for point in points
+    ]
+    highlight_keys = []
+
+    for camera in cameras:
+        for index in point_indexes:
+            key = highlight_key(
+                event_score(
+                    events[camera], -math.inf, times[index], half_beat
+                ),
+                point_accents[index],
+            )
+
+            if key is not None:
+                highlight_keys.append(key)
+
+    highlight_rank = ranker(highlight_keys)
+    links = {}
+
+    for index in point_indexes:
+        for camera in cameras:
+            for incoming in cameras:
+                if incoming == camera:
+                    continue
+
+                outgoing_layout = layouts_at[camera][index]
+                incoming_layout = layouts_at[incoming][index]
+                face_link = continuity(
+                    faces_at[camera][index], faces_at[incoming][index]
+                )
+                layout = (
+                    None
+                    if outgoing_layout is None or incoming_layout is None
+                    else layout_distance(outgoing_layout, incoming_layout)
+                )
+                faceless = outgoing_layout is None and incoming_layout is None
+                links[(index, camera, incoming)] = (
+                    face_link,
+                    layout,
+                    faceless,
+                )
+
+    face_ranks = [
+        ranker([link[part] for link, _, _ in links.values() if link])
+        for part in range(FACE_PARTS)
+    ]
+    layout_ranks = [
+        ranker([layout[part] for _, layout, _ in links.values() if layout])
+        for part in range(LAYOUT_PARTS)
+    ]
+
+    def part_ranks(face_link, layout, faceless):
+        if layout is None:
+            missing = FACELESS_RANK if faceless else ONE_SIDED_RANK
+            return [missing] * (FACE_PARTS + LAYOUT_PARTS)
+
+        face_parts = (
+            [UNMATCHED_RANK] * FACE_PARTS
+            if face_link is None
+            else [
+                rank(face_link[part]) for part, rank in enumerate(face_ranks)
+            ]
+        )
+        return face_parts + [
+            rank(layout[part]) for part, rank in enumerate(layout_ranks)
+        ]
+
+    averages = {
+        key: sum(1 - rank for rank in part_ranks(*link))
+        / (FACE_PARTS + LAYOUT_PARTS)
+        for key, link in links.items()
+    }
+    average_rank = ranker(list(averages.values()))
+
+    def continuity_rank(index, camera, incoming):
+        return average_rank(averages[(index, camera, incoming)])
+
+    shot_cut_margin = MOTION_STEP / 2
+    shot_cut_reach = beat_duration + shot_cut_margin
+    shot_cuts_before = [
+        [
+            shot_cut_between(
+                shot_cuts[camera],
+                times[index] - shot_cut_reach,
+                times[index] + shot_cut_margin,
+            )
+            for index in point_indexes
+        ]
+        for camera in cameras
+    ]
+    shot_cuts_after = [
+        [
+            shot_cut_between(
+                shot_cuts[camera],
+                times[index] - shot_cut_margin,
+                times[index] + shot_cut_reach,
+            )
+            for index in point_indexes
+        ]
+        for camera in cameras
+    ]
+
+    def conflicts(index, camera, incoming):
+        if shot_cuts_before[camera][index] or shot_cuts_after[incoming][index]:
+            return True
+
+        return opposite_pans(
+            pans_before[camera][index],
+            pans_after[incoming][index],
+            pan_limits[camera],
+            pan_limits[incoming],
+        )
+
+    def edge_key(cut_time, camera, index):
+        return highlight_key(
+            event_score(events[camera], cut_time, times[index], half_beat),
+            point_accents[index],
+        )
+
+    def usable(cut_time, camera, indexes):
+        return [
+            (index, key)
+            for index in indexes
+            if end_time - times[index] >= minimum_gap
+            and covering_piece(tracks[camera], cut_time, cut_times[index])
+            and (key := edge_key(cut_time, camera, index)) is not None
+        ]
+
+    def reachable(index):
+        return any(
+            incoming_pieces[incoming][index] is not None
+            for incoming in cameras
+        )
+
+    def bridge(time, cut_time, camera):
+        piece = covering_piece(tracks[camera], cut_time, cut_time)
+
+        if piece is None:
+            return []
+
+        resume = next(
+            (
+                index
+                for index in range(
+                    bisect.bisect_left(
+                        times, max(time + minimum_bar, piece["end_time"])
+                    ),
+                    len(points),
+                )
+                if points[index]["beat"] is not None
+                and end_time - times[index] >= minimum_gap
+                and reachable(index)
+            ),
+            None,
+        )
+
+        if resume is None:
+            return []
+
+        key = edge_key(cut_time, camera, resume)
+        relaxed = 1 + int(times[resume] - time > maximum_gap)
+        return [] if key is None else [(resume, relaxed, key)]
+
+    def strict_targets(time, cut_time, camera):
+        low = bisect.bisect_left(times, time + minimum_gap)
+        high = bisect.bisect_right(times, time + maximum_gap)
+        hard = usable(cut_time, camera, range(low, high))
+
+        if hard:
+            return [(index, 0, key) for index, key in hard]
+
+        if any(
+            end_time - times[index] >= minimum_gap
+            for index in range(low, high)
+        ):
+            short = range(bisect.bisect_left(times, time + minimum_bar), low)
+            return [
+                (index, 1, key)
+                for index, key in usable(cut_time, camera, short)
+            ]
+
+        beyond = next(
+            (
+                index
+                for index in range(high, len(points))
+                if points[index]["beat"] is not None
+                and end_time - times[index] >= minimum_gap
+            ),
+            None,
+        )
+
+        return [
+            (index, 1, key)
+            for index, key in usable(
+                cut_time, camera, [] if beyond is None else [beyond]
+            )
+        ]
+
+    def targets(time, cut_time, camera):
+        found = strict_targets(time, cut_time, camera)
+
+        if any(reachable(index) for index, _, _ in found):
+            return found
+
+        return bridge(time, cut_time, camera)
+
+    states = {}
+
+    for camera in cameras:
+        if covering_piece(
+            tracks[camera], start_time, start_time + minimum_gap
+        ):
+            states[(-1, camera)] = {
+                None: {
+                    "cost": (0, 0, 0, 0, camera),
+                    "back": None,
+                    "is_event": False,
+                }
+            }
+
+    for index in range(-1, len(points)):
+        time = start_time if index < 0 else times[index]
+        cut_time = start_time if index < 0 else cut_times[index]
+
+        for camera in cameras:
+            entry = states.get((index, camera))
+
+            if not entry:
+                continue
+
+            ordered = sorted(entry.items(), key=previous_order)
+
+            for target, relaxed_target, key in targets(time, cut_time, camera):
+                highlight = highlight_rank(key)
+
+                for incoming in cameras:
+                    if incoming_pieces[incoming][target] is None:
+                        continue
+
+                    same = incoming == camera
+                    relaxed = int(
+                        relaxed_target
+                        or same
+                        or conflicts(target, camera, incoming)
+                    )
+                    score = (
+                        (0, 0)
+                        if same
+                        else (
+                            rank_points(highlight),
+                            rank_points(
+                                continuity_rank(target, camera, incoming)
+                            ),
+                        )
+                    )
+                    rotation = (incoming - camera - 1) % len(tracks)
+
+                    if same:
+                        choices = [
+                            (
+                                previous,
+                                previous,
+                                add_cost(
+                                    state["cost"],
+                                    relaxed,
+                                    int(previous == incoming),
+                                    *score,
+                                    rotation,
+                                ),
+                            )
+                            for previous, state in ordered
+                        ]
+                    else:
+                        previous, state = ordered[0]
+                        cost = add_cost(
+                            state["cost"],
+                            relaxed,
+                            int(previous == incoming),
+                            *score,
+                            rotation,
+                        )
+
+                        if previous == incoming and len(ordered) > 1:
+                            other_previous, other_state = ordered[1]
+                            other = add_cost(
+                                other_state["cost"],
+                                relaxed,
+                                0,
+                                *score,
+                                rotation,
+                            )
+
+                            if other < cost:
+                                previous, cost = other_previous, other
+
+                        choices = [(camera, previous, cost)]
+
+                    target_entry = states.setdefault((target, incoming), {})
+
+                    for earlier, previous, cost in choices:
+                        existing = target_entry.get(earlier)
+
+                        if existing is None or cost < existing["cost"]:
+                            target_entry[earlier] = {
+                                "cost": cost,
+                                "back": (index, camera, previous),
+                                "is_event": key[0] == 1 and not relaxed,
+                            }
+
+    best = None
+
+    for (index, camera), entry in sorted(states.items()):
+        time = start_time if index < 0 else times[index]
+        cut_time = start_time if index < 0 else cut_times[index]
+
+        if not covering_piece(tracks[camera], cut_time, cut_time):
+            continue
+
+        too_long = int(end_time - time > maximum_gap)
+        relaxed = int(not covering_piece(tracks[camera], cut_time, end_time))
+
+        for previous, state in sorted(entry.items(), key=previous_order):
+            cost = (too_long, *add_cost(state["cost"], relaxed, 0, 0, 0, 0))
+
+            if best is None or cost < best[0]:
+                best = (cost, (index, camera, previous))
+
+    if best is None:
+        return [
+            {
+                "time": start_time,
+                "source_index": 0,
+                "piece": tracks[0][0],
+                "is_event": False,
+            }
+        ]
+
+    print(
+        f"cut plan used {best[0][1]} relaxed edges",
+        file=sys.stderr,
     )
 
-    if source_index != last["source_index"]:
-        last["source_index"] = source_index
-        last["is_event"] = False
+    chain = []
+    node = best[1]
 
+    while node is not None:
+        index, camera, previous = node
+        state = states[(index, camera)][previous]
+        chain.append((index, camera, state["is_event"]))
+        node = state["back"]
+
+    chain.reverse()
+    starts = [
+        start_time if index < 0 else cut_times[index] for index, _, _ in chain
+    ]
+    ends = starts[1:] + [end_time]
+    return [
+        {
+            "time": cut_start,
+            "source_index": camera,
+            "piece": covering_piece(tracks[camera], cut_start, cut_end)
+            or covering_piece(tracks[camera], cut_start, cut_start),
+            "is_event": is_event,
+        }
+        for (_, camera, is_event), cut_start, cut_end in zip(
+            chain, starts, ends, strict=True
+        )
+    ]
+
+
+def build_plan(values):
+    start_time = values["start_time"]
+    end_time = values["end_time"]
+    frame_rate = values["frame_rate"]
+    source_videos = values["source_videos"]
+    cuts = plan_cuts(values)
     ends = [cut["time"] for cut in cuts[1:]] + [end_time]
     plan_segments = []
+    piece_start_times = []
+    previous_piece_end_time = None
 
     for index, (cut, segment_end) in enumerate(zip(cuts, ends, strict=True)):
         segment_start = cut["time"]
@@ -327,23 +915,35 @@ def build_plan(values):
                     (segment_end - segment_start) * frame_rate
                 ),
                 "source_index": source_index,
-                "source_video": videos[source_index],
+                "source_video": source_videos[source_index],
                 "previous_source_video": previous_segment.get("source_video"),
                 "previous_end_time": previous_segment.get("end_time"),
+                "previous_piece_end_time": previous_piece_end_time,
                 "is_first": index == 0,
                 "is_event": cut["is_event"],
             }
         )
+        piece_start_times.append(piece["start_time"] + piece["delay"])
+        previous_piece_end_time = piece["end_time"] + piece["delay"]
 
+    for (current, following), next_piece_start_time in zip(
+        itertools.pairwise(plan_segments), piece_start_times[1:], strict=True
+    ):
+        current["next_source_video"] = following["source_video"]
+        current["next_start_time"] = following["start_time"]
+        current["next_piece_start_time"] = next_piece_start_time
+
+    plan_segments[-1]["next_source_video"] = None
+    plan_segments[-1]["next_start_time"] = None
+    plan_segments[-1]["next_piece_start_time"] = None
     return {
         "segments": plan_segments,
         "soundtrack": {
-            "source_video": videos[0],
+            "source_video": source_videos[0],
             "start_time": start_time,
             "end_time": end_time,
         },
         "frame_rate": frame_rate,
-        "focus_embedding": values["focus_embedding"],
         "target_width": values["target_width"],
         "target_height": values["target_height"],
     }

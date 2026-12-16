@@ -22,7 +22,6 @@ function show(progress: RenderProgress) {
   const store = createAppStore({
     linkDefaults: vi.fn(),
     fileDefaults: vi.fn(),
-    uploadFile: vi.fn(),
   })
 
   render(
@@ -33,16 +32,31 @@ function show(progress: RenderProgress) {
 }
 
 describe('RenderPanel', () => {
-  it('lists progress lines while running', () => {
+  it('animates dots only on the running line', () => {
     show({
       ...emptyProgress(),
       lines: [
-        { key: 'detect-cut-plan/track-beats', label: '박자 찾기', status: 'done', elapsed: 8.2 },
+        {
+          key: 'detect-cut-plan/track-beats',
+          label: '박자 찾기',
+          status: 'done',
+          startedAt: 0,
+          endedAt: 65_000,
+        },
+        {
+          key: 'render-cut-edit/render-segments',
+          label: '컷 렌더',
+          status: 'running',
+          startedAt: Date.now(),
+        },
       ],
     })
 
-    expect(screen.getByText('박자 찾기')).toBeInTheDocument()
-    expect(screen.getByText('8초')).toBeInTheDocument()
+    const [done, running] = screen.getAllByRole('listitem')
+
+    expect(done).toHaveTextContent('박자 찾기')
+    expect(done.querySelector('.progress-log__dots')).toBeNull()
+    expect(running.querySelector('.progress-log__dots')).not.toBeNull()
   })
 
   it('shows the failed stage error', () => {
@@ -53,44 +67,14 @@ describe('RenderPanel', () => {
           key: 'render-cut-edit/render-segments',
           label: '컷 렌더',
           status: 'failed',
+          startedAt: 0,
+          endedAt: 1000,
           error: 'boom',
         },
       ],
     })
 
     expect(screen.getByText('boom')).toBeInTheDocument()
-  })
-
-  it('draws one timeline cell per segment and fills rendered ones', () => {
-    show({
-      ...emptyProgress(),
-      segments: [
-        { cameraNumber: '1', duration: 2 },
-        { cameraNumber: '2', duration: 1 },
-        { cameraNumber: '1', duration: 3 },
-      ],
-      renderedCount: 1,
-    })
-
-    const cells = screen.getAllByRole('listitem', { name: /카메라/ })
-
-    expect(cells).toHaveLength(3)
-    expect(cells.filter((cell) => cell.dataset.rendered === 'true')).toHaveLength(1)
-  })
-
-  it('leaves the camera number out of a narrow cell', () => {
-    show({
-      ...emptyProgress(),
-      segments: [
-        { cameraNumber: '1', duration: 99 },
-        { cameraNumber: '2', duration: 1 },
-      ],
-    })
-
-    const [wide, narrow] = screen.getAllByRole('listitem', { name: /카메라/ })
-
-    expect(wide).toHaveTextContent('1')
-    expect(narrow).toBeEmptyDOMElement()
   })
 
   it('says earlier stages are missing after reattaching', () => {

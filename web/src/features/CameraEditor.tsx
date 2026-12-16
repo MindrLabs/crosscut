@@ -5,14 +5,13 @@ import { useStore } from '../store/useStore.ts'
 
 export function CameraEditor() {
   const cameras = useStore((state) => state.cameras)
-  const selection = useStore((state) => state.selection)
+  const selectedId = useStore((state) => state.selectedId)
   const pendingIds = useStore((state) => state.pendingIds)
   const setLink = useStore((state) => state.setLink)
   const setFile = useStore((state) => state.setFile)
   const setLabel = useStore((state) => state.setLabel)
   const removeCamera = useStore((state) => state.removeCamera)
 
-  const selectedId = selection?.kind === 'camera' ? selection.id : null
   const index = cameras.findIndex((camera) => camera.id === selectedId)
   const camera = cameras[index]
 

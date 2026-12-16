@@ -1,5 +1,6 @@
 import json
 import sys
+from collections import Counter
 
 import numpy as np
 from audio import load_samples
@@ -7,12 +8,14 @@ from audio import load_samples
 SAMPLE_RATE = 8000
 WINDOW_SECONDS = 3.0
 WINDOW_STEP = 1.0
-MATCH_THRESHOLD = 0.5
-CONTINUITY_MARGIN = 0.1
-DELAY_TOLERANCE = 0.03
+MAXIMUM_GAP = 3
+VOTE_RESOLUTION = 0.1
+MINIMUM_VOTES = 10
+PEAK_BLOCK = int(0.05 * SAMPLE_RATE)
+MATCH_PROMINENCE = 4.5
 
 
-def track_delays(reference, target):
+def scan_windows(reference, target):
     window_size = int(WINDOW_SECONDS * SAMPLE_RATE)
     fft_size = 1 << int(np.ceil(np.log2(len(target) + window_size)))
     target_spectrum = np.fft.rfft(target, fft_size)
@@ -22,8 +25,8 @@ def track_delays(reference, target):
     window_sums = energy[window_size : window_size + valid] - energy[:valid]
     window_energy = np.sqrt(np.maximum(window_sums, 1e-9))
     quiet = window_energy < 0.3 * np.median(window_energy)
-    matches = []
-    previous_delay = None
+    block_count = -(-valid // PEAK_BLOCK)
+    offsets = np.arange(block_count) * PEAK_BLOCK
     last_time = len(reference) / SAMPLE_RATE - WINDOW_SECONDS
 
     for time in np.arange(0.0, last_time, WINDOW_STEP):
@@ -37,26 +40,73 @@ def track_delays(reference, target):
         spectrum = np.conj(np.fft.rfft(window, fft_size)) * target_spectrum
         correlation = np.fft.irfft(spectrum, fft_size)[:valid]
         scores = correlation / (window_norm * window_energy)
+        noise = float(np.std(scores))
         scores[quiet] = -1.0
-        best = int(np.argmax(scores))
+        padded = np.full(block_count * PEAK_BLOCK, -1.0)
+        padded[:valid] = scores
+        blocks = padded.reshape(block_count, PEAK_BLOCK)
+        yield {
+            "time": float(time),
+            "positions": (offsets + blocks.argmax(axis=1)).astype(np.int32),
+            "prominences": (blocks.max(axis=1) / max(noise, 1e-9)).astype(
+                np.float32
+            ),
+        }
 
-        if previous_delay is not None:
-            center = int(round((time + previous_delay) * SAMPLE_RATE))
-            low = max(center - int(0.05 * SAMPLE_RATE), 0)
-            high = min(center + int(0.05 * SAMPLE_RATE), valid - 1)
 
-            if low <= high:
-                local = low + int(np.argmax(scores[low : high + 1]))
+def candidate_delays(scans):
+    votes = Counter()
 
-                if scores[local] >= scores[best] - CONTINUITY_MARGIN:
-                    best = local
+    for scan in scans:
+        best = int(scan["positions"][np.argmax(scan["prominences"])])
+        votes[
+            round((best / SAMPLE_RATE - scan["time"]) / VOTE_RESOLUTION)
+        ] += 1
 
-        if scores[best] < MATCH_THRESHOLD:
+    vote_bins = []
+
+    for vote_bin, _count in votes.most_common():
+        support = sum(votes[vote_bin + offset] for offset in (-1, 0, 1))
+        near = any(abs(vote_bin - chosen) <= 2 for chosen in vote_bins)
+
+        if support >= MINIMUM_VOTES and not near:
+            vote_bins.append(vote_bin)
+
+    return [vote_bin * VOTE_RESOLUTION for vote_bin in vote_bins]
+
+
+def best_match(scan, candidates):
+    best = None
+
+    for candidate in candidates:
+        low = (scan["time"] + candidate - VOTE_RESOLUTION) * SAMPLE_RATE
+        high = (scan["time"] + candidate + VOTE_RESOLUTION) * SAMPLE_RATE
+        first = max(int(low) // PEAK_BLOCK, 0)
+        last = min(int(high) // PEAK_BLOCK, len(scan["prominences"]) - 1)
+
+        if first > last:
             continue
 
-        delay = best / SAMPLE_RATE - time
-        matches.append((float(time), float(delay)))
-        previous_delay = delay
+        block = first + int(np.argmax(scan["prominences"][first : last + 1]))
+        prominence = float(scan["prominences"][block])
+
+        if best is None or prominence > best[0]:
+            delay = int(scan["positions"][block]) / SAMPLE_RATE - scan["time"]
+            best = (prominence, candidate, delay)
+
+    return best
+
+
+def track_delays(reference, target):
+    scans = list(scan_windows(reference, target))
+    candidates = candidate_delays(scans)
+    matches = []
+
+    for scan in scans:
+        match = best_match(scan, candidates)
+
+        if match and match[0] >= MATCH_PROMINENCE:
+            matches.append((scan["time"], match[1], match[2]))
 
     return matches
 
@@ -64,12 +114,12 @@ def track_delays(reference, target):
 def build_pieces(matches):
     pieces = []
 
-    for time, delay in matches:
+    for time, candidate, delay in matches:
         piece = pieces[-1] if pieces else None
         continues = (
             piece
-            and abs(piece["delay"] - delay) <= DELAY_TOLERANCE
-            and time - piece["end_time"] <= WINDOW_STEP + 1e-6
+            and piece["candidate"] == candidate
+            and time - piece["end_time"] <= MAXIMUM_GAP * WINDOW_STEP + 1e-6
         )
 
         if continues:
@@ -80,7 +130,7 @@ def build_pieces(matches):
                 {
                     "start_time": time,
                     "end_time": time,
-                    "delay": delay,
+                    "candidate": candidate,
                     "delays": [delay],
                 }
             )

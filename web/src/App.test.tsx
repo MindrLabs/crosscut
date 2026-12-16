@@ -10,7 +10,6 @@ function fakeApi() {
   return {
     linkDefaults: vi.fn(async () => ({ label: 'Fancam', thumbnail: null })),
     fileDefaults: vi.fn(async () => ({ path: 'uploads/run.mp4', thumbnail: null })),
-    uploadFile: vi.fn(async () => 'uploads/upload.jpg'),
   }
 }
 

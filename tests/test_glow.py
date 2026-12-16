@@ -5,8 +5,7 @@ from plan_zoom import glow_filter, plan_zoom
 
 def plan_zoom_input(is_event, glow, is_first=False, frame_count=120):
     return {
-        "detections": [None, None, None],
-        "focus_embedding": None,
+        "detections": [None] * 6,
         "transition_frames": 18,
         "is_first": is_first,
         "frame_rate": 30.0,
@@ -15,6 +14,11 @@ def plan_zoom_input(is_event, glow, is_first=False, frame_count=120):
         "glow_intensity": glow,
         "is_event": is_event,
         "frame_count": frame_count,
+        "dissolve_duration": 0,
+        "previous_source_video": None,
+        "previous_end_time": None,
+        "next_source_video": None,
+        "next_start_time": None,
     }
 
 
@@ -57,7 +61,14 @@ def test_glow_follows_timestamp_reset_after_zoom():
     }
     values = {
         **plan_zoom_input(is_event=True, glow=0.6),
-        "detections": [{"faces": [previous]}, {"faces": [start]}, None],
+        "detections": [
+            {"faces": [previous]},
+            {"faces": [start]},
+            None,
+            None,
+            None,
+            None,
+        ],
     }
     chain = plan_zoom(values)["filter"]
     assert "zoompan=" in chain

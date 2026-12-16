@@ -5,9 +5,8 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from faces import area, largest, most_similar
+from faces import area, largest
 from PIL import Image
-from sampling import ANALYSIS_FRAME_RATE
 
 FULL_AREA_RATIO = 0.15
 SHARPNESS_SATURATION = 1000.0
@@ -63,11 +62,8 @@ def sharpness(image, box):
     return float(min(1.0, variance / SHARPNESS_SATURATION))
 
 
-def face_score(faces, image, focus_embedding):
-    if focus_embedding:
-        face = most_similar(faces, focus_embedding)
-    else:
-        face = largest(faces)
+def face_score(faces, image):
+    face = largest(faces)
 
     if face is None:
         return 0.0
@@ -81,23 +77,49 @@ def face_score(faces, image, focus_embedding):
     )
 
 
-def score_frames(images, detections, start_time, duration, focus_embedding):
+def normalized_box(face, image):
+    height, width = image.shape[:2]
+    box = face["bounding_box"]
+    return {
+        "x": box["x"] / width,
+        "y": box["y"] / height,
+        "width": box["width"] / width,
+        "height": box["height"] / height,
+    }
+
+
+def face_box(faces, image):
+    face = largest(faces)
+
+    if face is None:
+        return None
+
+    return normalized_box(face, image)
+
+
+def face_boxes(faces, image):
+    return [normalized_box(face, image) for face in faces]
+
+
+def score_frames(images, detections, reference_times):
     scores = []
 
-    for index, (image, detection) in enumerate(
-        zip(images, detections, strict=True)
+    for image, detection, time in zip(
+        images, detections, reference_times, strict=True
     ):
-        if index / ANALYSIS_FRAME_RATE >= duration - 1e-6:
-            break
-
         if detection is None:
             continue
 
         faces = detection.get("faces") or []
+        pixels = np.asarray(image)
+        height, width = pixels.shape[:2]
         scores.append(
             {
-                "time": start_time + index / ANALYSIS_FRAME_RATE,
-                "score": face_score(faces, np.asarray(image), focus_embedding),
+                "time": time,
+                "score": face_score(faces, pixels),
+                "face": face_box(faces, pixels),
+                "faces": face_boxes(faces, pixels),
+                "aspect": width / height,
             }
         )
 
@@ -116,9 +138,7 @@ def score_chunk(values, images):
     return score_frames(
         images,
         detections,
-        values["start_time"] - values["delay"],
-        values["end_time"] - values["start_time"],
-        values["focus_embedding"],
+        [time - values["delay"] for time in values["frame_times"]],
     )
 
 

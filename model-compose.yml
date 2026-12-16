@@ -16,7 +16,6 @@ workflows:
         component: crosscut-planner
         input:
           cameras: ${input.cameras}
-          focus_images: ${input.focus_images}
           highlight_sensitivity: ${input.highlight_sensitivity}
           min_bars: ${input.min_bars}
           max_bars: ${input.max_bars}
@@ -29,6 +28,7 @@ workflows:
           plan: ${jobs.plan.output.plan}
           transition_duration: ${input.transition_duration as select/0,0.3,0.6,1 | 0.6}
           glow_intensity: ${input.glow_intensity as select/0,0.3,0.6,1 | 0}
+          dissolve_duration: ${input.dissolve_duration as select/0,0.1,0.2,0.33 | 0}
         depends_on: [ plan ]
 
     output:
@@ -39,63 +39,43 @@ workflows:
     title: Plan Crosscut
     description: Prepare the camera videos and plan cross-cut segments on the beat without rendering them.
     jobs:
-      - id: resolve-cameras
+      - id: prepare-cameras
         type: for-each
-        batch_size: 1
+        batch_size: ${env.CAMERA_BATCH_SIZE as integer | 4}
         input: ${input.cameras as list}
         do:
-          component: camera-resolver
+          component: camera-preparer
           input:
             url: ${item.url}
             path: ${item.path}
-          on_error:
-            output:
-              path: null
 
       - id: check-failed-cameras
         type: filter
-        input: ${jobs.resolve-cameras.output[*].path}
+        input: ${jobs.prepare-cameras.output}
         where:
           all:
-            - input: ${item}
+            - input: ${item.path}
               operator: neq
               value: null
-            - input: ${item}
+            - input: ${item.path}
               operator: neq
               value: ""
-        depends_on: [ resolve-cameras ]
-
-      - id: fit-cameras
-        type: for-each
-        batch_size: 1
-        input: ${jobs.check-failed-cameras.output}
-        do:
-          component: video-fitter
-          input:
-            path: ${item}
-          output: ${output.path}
-        depends_on: [ check-failed-cameras ]
-
-      - id: embed-focus-person
-        component: person-embedder
-        input:
-          images: ${input.focus_images}
+        depends_on: [ prepare-cameras ]
 
       - id: plan-cuts
         component: cut-planner
         input:
-          videos: ${jobs.fit-cameras.output}
-          focus_embedding: ${jobs.embed-focus-person.output.embedding}
+          videos: ${jobs.check-failed-cameras.output[*].fitted}
+          source_videos: ${jobs.check-failed-cameras.output[*].path}
           highlight_sensitivity: ${input.highlight_sensitivity as select/0.15,0.3,0.5,0.7 | 0.3}
           min_bars: ${input.min_bars as integer | 2}
           max_bars: ${input.max_bars as integer | 4}
           target_width: ${input.width as integer | 1280}
           target_height: ${input.height as integer | 720}
-        depends_on: [ fit-cameras, embed-focus-person ]
+        depends_on: [ check-failed-cameras ]
 
     output:
       plan: ${jobs.plan-cuts.output.plan}
-      cameras: ${jobs.resolve-cameras.output[*].path}
 
   - id: detect-cut-plan
     title: Detect Cross-Cut Plan
@@ -135,10 +115,11 @@ workflows:
 
       - id: locate-analysis-frames
         component: analysis-frame-locator
-        depends_on: [ sync-sources ]
+        depends_on: [ sync-sources, track-beats ]
         input:
           videos: ${input.videos}
           tracks: ${jobs.sync-sources.output.tracks}
+          beats: ${jobs.track-beats.output.beats}
           start_time: ${jobs.sync-sources.output.detect_start}
           end_time: ${jobs.sync-sources.output.detect_end}
 
@@ -153,7 +134,7 @@ workflows:
             start_time: ${item.start_time}
             end_time: ${item.end_time}
             delay: ${item.delay}
-            focus_embedding: ${input.focus_embedding}
+            beat_times: ${item.beat_times}
           on_error:
             output: null
 
@@ -170,6 +151,7 @@ workflows:
         depends_on: [ track-beats, measure-camera-motion, score-analysis-chunks ]
         input:
           motion: ${jobs.measure-camera-motion.output.motion}
+          shot_cuts: ${jobs.measure-camera-motion.output.shot_cuts}
           targets: ${jobs.locate-analysis-frames.output.targets}
           scores: ${jobs.score-analysis-chunks.output}
           sensitivity: ${input.highlight_sensitivity as number | 0.3}
@@ -181,8 +163,7 @@ workflows:
           max_bars: ${input.max_bars as integer | 4}
           frame_rate: ${jobs.sync-sources.output.frame_rate}
           tracks: ${jobs.sync-sources.output.tracks}
-          videos: ${input.videos}
-          focus_embedding: ${input.focus_embedding}
+          source_videos: ${input.source_videos | ${input.videos}}
           target_width: ${jobs.sync-sources.output.target_width}
           target_height: ${jobs.sync-sources.output.target_height}
 
@@ -201,12 +182,12 @@ workflows:
           component: segment-renderer
           input:
             segment: ${item}
-            focus_embedding: ${input.plan.focus_embedding}
             frame_rate: ${input.plan.frame_rate}
             target_width: ${input.plan.target_width}
             target_height: ${input.plan.target_height}
             transition_duration: ${input.transition_duration as number | 0.6}
             glow_intensity: ${input.glow_intensity as number | 0}
+            dissolve_duration: ${input.dissolve_duration as number | 0}
 
       - id: concatenate-segments
         component: segment-concatenator
@@ -214,30 +195,17 @@ workflows:
         input:
           segments: ${jobs.render-segments.output[*].video}
 
-      - id: clip-soundtrack
-        component: clipper
-        input:
-          video: ${input.plan.soundtrack.source_video as video;path}
-          start_time: ${input.plan.soundtrack.start_time}
-          end_time: ${input.plan.soundtrack.end_time}
-
       - id: lay-soundtrack
-        component: soundtrack-mixer
-        depends_on: [ concatenate-segments, clip-soundtrack ]
+        component: soundtrack-layer
+        depends_on: [ concatenate-segments ]
         input:
-          video: ${jobs.concatenate-segments.output.path as video;path}
-          soundtrack: ${jobs.clip-soundtrack.output}
-
-      - id: publish
-        component: result-store
-        depends_on: [ lay-soundtrack ]
-        input:
-          path: ${context.task_id}.mp4
-          source: ${jobs.lay-soundtrack.output}
+          video: ${jobs.concatenate-segments.output.path}
+          soundtrack: ${input.plan.soundtrack}
+          name: ${context.task_id}
 
     output:
-      path: output/${jobs.publish.output.path}
-      url: /output/${jobs.publish.output.path}
+      path: output/${jobs.lay-soundtrack.output.path}
+      url: /output/${jobs.lay-soundtrack.output.path}
 
   - id: resolve-link-defaults
     title: Resolve Defaults from a Link
@@ -265,7 +233,7 @@ workflows:
 
   - id: resolve-file-defaults
     title: Resolve Defaults from a Video File
-    description: Keep an uploaded video on the server and optionally take a thumbnail.
+    description: Keep an uploaded video on the server and take a thumbnail.
     jobs:
       - id: check-format
         type: filter
@@ -287,14 +255,6 @@ workflows:
           path: uploads/${output.path}
         depends_on: [ check-format ]
 
-      - id: check-thumbnail
-        type: if
-        input: ${input.with_thumbnail as boolean | true}
-        operator: eq
-        value: true
-        if_true: sample-frame
-        depends_on: [ store-video ]
-
       - id: sample-frame
         component: frame-sampler
         input:
@@ -303,6 +263,7 @@ workflows:
           end_time: 1.0
         output: ${output[0].image}
         on_error: ignore
+        depends_on: [ store-video ]
 
       - id: ingest-thumbnail
         component: thumbnail-ingester
@@ -340,6 +301,37 @@ workflows:
 
     output:
       path: ${jobs.download.output | ${jobs.use-upload.output}}
+
+  - id: prepare-camera
+    private: true
+    description: Resolve one camera's video and fit an analysis copy as soon as it arrives.
+    jobs:
+      - id: resolve
+        component: camera-resolver
+        input:
+          url: ${input.url}
+          path: ${input.path}
+        output: ${output.path}
+        on_error:
+          output: null
+
+      - id: check-resolved
+        type: if
+        input: ${jobs.resolve.output}
+        operator: not-in
+        value: [ null, "" ]
+        if_true: fit
+        depends_on: [ resolve ]
+
+      - id: fit
+        component: video-fitter
+        input:
+          path: ${jobs.resolve.output}
+        output: ${output.path}
+
+    output:
+      path: ${jobs.resolve.output}
+      fitted: ${jobs.fit.output | null}
 
   - id: download-camera
     private: true
@@ -406,11 +398,14 @@ workflows:
         component: browser
         action: navigate
         input:
+          session: ${input.url}
           url: ${input.url}
 
       - id: wait-for-sign-in
         component: browser
         action: get-current-url
+        input:
+          session: ${input.url}
         interrupt:
           before:
             message: >
@@ -423,6 +418,7 @@ workflows:
         component: browser
         action: get-cookies
         input:
+          session: ${input.url}
           urls: [ "${input.url}", "${jobs.wait-for-sign-in.output}" ]
         depends_on: [ wait-for-sign-in ]
 
@@ -474,19 +470,20 @@ workflows:
           video: ${input.video}
           start_time: ${input.start_time}
           end_time: ${input.end_time}
+          beat_times: ${input.beat_times}
 
       - id: check-frames
         type: if
-        input: ${jobs.sample-frames.output}
+        input: ${jobs.sample-frames.output.frames}
         operator: neq
         value: []
         if_true: detect-faces
         depends_on: [ sample-frames ]
 
       - id: detect-faces
-        component: face-analyzer
+        component: face-detector
         input:
-          image: ${jobs.sample-frames.output as image[];path}
+          image: ${jobs.sample-frames.output.frames as image[];path}
         on_error:
           output: null
 
@@ -497,10 +494,10 @@ workflows:
             input: ${jobs.detect-faces.output}
             operator: eq
             value: null
-            if_true: ${jobs.sample-frames.output}
+            if_true: ${jobs.sample-frames.output.frames}
             if_false: []
         do:
-          component: face-analyzer
+          component: face-detector
           input:
             image: ${item as image;path}
           on_error:
@@ -511,18 +508,16 @@ workflows:
         component: frame-scorer
         depends_on: [ [ detect-faces-per-frame, check-frames ] ]
         input:
-          frames: ${jobs.sample-frames.output}
+          frames: ${jobs.sample-frames.output.frames}
           detections: ${jobs.detect-faces.output | ${jobs.detect-faces-per-frame.output}}
-          start_time: ${input.start_time}
-          end_time: ${input.end_time}
+          frame_times: ${jobs.sample-frames.output.frame_times}
           delay: ${input.delay}
-          focus_embedding: ${input.focus_embedding}
 
     output: ${jobs.score-frames.output}
 
   - id: render-segment
     private: true
-    description: Render one segment, zooming out from the previous face if any.
+    description: Render one segment, zooming out from the previous face and punching in toward the next face if any.
     jobs:
       - id: locate-face-frames
         component: face-frame-locator
@@ -532,40 +527,21 @@ workflows:
           transition_duration: ${input.transition_duration as number | 0.6}
 
       - id: sample-face-frames
-        type: for-each
+        component: face-frame-sampler
         depends_on: [ locate-face-frames ]
-        input: ${jobs.locate-face-frames.output.targets}
-        do:
-          component: frame-sampler
-          input:
-            video: ${item.video}
-            start_time: ${item.start_time}
-            end_time: ${item.end_time}
-          output: ${output[0].image}
-          on_error:
-            output: null
-
-      - id: resize-face-frames
-        type: for-each
-        depends_on: [ sample-face-frames ]
-        input: ${jobs.sample-face-frames.output}
-        do:
-          component: frame-resizer
-          input:
-            image: ${item}
-            width: ${input.target_width}
-            height: ${input.target_height}
-          on_error:
-            output: null
+        input:
+          targets: ${jobs.locate-face-frames.output.targets}
+          width: ${input.target_width}
+          height: ${input.target_height}
 
       - id: detect-faces
         type: for-each
-        depends_on: [ resize-face-frames ]
-        input: ${jobs.resize-face-frames.output}
+        depends_on: [ sample-face-frames ]
+        input: ${jobs.sample-face-frames.output.frames}
         do:
           component: face-embedder
           input:
-            image: ${item}
+            image: ${item as image;path}
             max_detection_count: 10
           on_error:
             output: null
@@ -575,7 +551,7 @@ workflows:
         depends_on: [ detect-faces ]
         input:
           detections: ${jobs.detect-faces.output}
-          focus_embedding: ${input.focus_embedding}
+          frames: ${jobs.sample-face-frames.output.frames}
           transition_frames: ${jobs.locate-face-frames.output.transition_frames}
           is_first: ${input.segment.is_first}
           is_event: ${input.segment.is_event}
@@ -584,6 +560,13 @@ workflows:
           target_width: ${input.target_width}
           target_height: ${input.target_height}
           glow_intensity: ${input.glow_intensity as number | 0}
+          dissolve_duration: ${input.dissolve_duration as number | 0}
+          previous_source_video: ${input.segment.previous_source_video}
+          previous_end_time: ${input.segment.previous_end_time}
+          previous_piece_end_time: ${input.segment.previous_piece_end_time}
+          next_source_video: ${input.segment.next_source_video}
+          next_start_time: ${input.segment.next_start_time}
+          next_piece_start_time: ${input.segment.next_piece_start_time}
 
       - id: encode-segment
         component: segment-encoder
@@ -593,63 +576,13 @@ workflows:
           start_time: ${input.segment.start_time}
           frame_count: ${input.segment.frame_count}
           filter: ${jobs.plan-zoom.output.filter}
+          overlays: ${jobs.plan-zoom.output.overlays}
           path: ${jobs.plan-zoom.output.path}
+          target_width: ${input.target_width}
+          target_height: ${input.target_height}
 
     output:
       video: ${jobs.plan-zoom.output.path}
-
-  - id: embed-person
-    private: true
-    description: Average one person's reference faces into one normalized embedding.
-    jobs:
-      - id: collect-images
-        type: filter
-        input: ${input.images as list | []}
-
-      - id: check-images
-        type: if
-        input: ${jobs.collect-images.output}
-        operator: neq
-        value: []
-        if_true: embed-images
-        depends_on: [ collect-images ]
-
-      - id: embed-images
-        type: for-each
-        input: ${jobs.collect-images.output}
-        do:
-          component: face-embedder
-          input:
-            image: ${item as image;path}
-          on_error:
-            output: null
-
-      - id: collect-embeddings
-        type: filter
-        depends_on: [ embed-images ]
-        input: ${jobs.embed-images.output}
-        where:
-          input: ${item.faces[0]}
-          operator: neq
-          value: null
-        output: ${output[*].faces[0].embedding}
-
-      - id: average-embeddings
-        type: pipeline
-        depends_on: [ collect-embeddings ]
-        steps:
-          - component: embedding-processor
-            action: mean
-            input:
-              vectors: ${jobs.collect-embeddings.output}
-
-          - component: embedding-processor
-            action: normalize
-            input:
-              vector: ${output}
-
-    output:
-      embedding: ${jobs.average-embeddings.output}
 
 components:
   - id: web
@@ -669,7 +602,6 @@ components:
       workflow: plan-crosscut
       input:
         cameras: ${input.cameras}
-        focus_images: ${input.focus_images}
         highlight_sensitivity: ${input.highlight_sensitivity}
         min_bars: ${input.min_bars}
         max_bars: ${input.max_bars}
@@ -682,7 +614,7 @@ components:
       workflow: detect-cut-plan
       input:
         videos: ${input.videos}
-        focus_embedding: ${input.focus_embedding}
+        source_videos: ${input.source_videos}
         highlight_sensitivity: ${input.highlight_sensitivity}
         min_bars: ${input.min_bars}
         max_bars: ${input.max_bars}
@@ -697,11 +629,20 @@ components:
         plan: ${input.plan}
         transition_duration: ${input.transition_duration}
         glow_intensity: ${input.glow_intensity}
+        dissolve_duration: ${input.dissolve_duration}
 
   - id: camera-resolver
     type: workflow
     action:
       workflow: resolve-camera
+      input:
+        url: ${input.url}
+        path: ${input.path}
+
+  - id: camera-preparer
+    type: workflow
+    action:
+      workflow: prepare-camera
       input:
         url: ${input.url}
         path: ${input.path}
@@ -727,13 +668,6 @@ components:
       input:
         image: ${input.image}
 
-  - id: person-embedder
-    type: workflow
-    action:
-      workflow: embed-person
-      input:
-        images: ${input.images}
-
   - id: chunk-face-scorer
     type: workflow
     action:
@@ -743,7 +677,7 @@ components:
         start_time: ${input.start_time}
         end_time: ${input.end_time}
         delay: ${input.delay}
-        focus_embedding: ${input.focus_embedding}
+        beat_times: ${input.beat_times}
 
   - id: segment-renderer
     type: workflow
@@ -751,12 +685,12 @@ components:
       workflow: render-segment
       input:
         segment: ${input.segment}
-        focus_embedding: ${input.focus_embedding}
         frame_rate: ${input.frame_rate}
         target_width: ${input.target_width}
         target_height: ${input.target_height}
         transition_duration: ${input.transition_duration}
         glow_intensity: ${input.glow_intensity}
+        dissolve_duration: ${input.dissolve_duration}
 
   - id: browser
     type: web-browser
@@ -764,20 +698,23 @@ components:
     browser: chromium
     channel: ${env.BROWSER_CHANNEL | chrome}
     headless: false
-    persistent_dir: ${env.BROWSER_PERSISTENT_DIR | ""}
+    persistent_dir: ${env.BROWSER_PERSISTENT_DIR | .cache/browser}
     args: [ --disable-blink-features=AutomationControlled ]
     actions:
       - id: navigate
         method: navigate
+        session_id: ${input.session}
         url: ${input.url}
         wait_until: domcontentloaded
 
       - id: get-current-url
         method: evaluate
+        session_id: ${input.session}
         expression: location.href
 
       - id: get-cookies
         method: get-cookies
+        session_id: ${input.session}
         urls: ${input.urls}
 
   - id: video-downloader
@@ -840,18 +777,8 @@ components:
       video: ${input.video as file;path}
       start_time: ${input.start_time as number}
       end_time: ${input.end_time as number}
-      frame_interval: 5
+      max_frame_count: 1
       streaming: false
-
-  - id: frame-resizer
-    type: image-processor
-    driver: native
-    action:
-      method: resize
-      image: ${input.image as image}
-      width: ${input.width as integer}
-      height: ${input.height as integer}
-      scale_mode: fill
 
   - id: face-embedder
     type: model
@@ -870,14 +797,15 @@ components:
       params:
         detection_size: [ 1280, 1280 ]
 
-  - id: face-analyzer
+  - id: face-detector
     type: model
-    task: face-embedding
+    task: face-detection
     driver: custom
     family: insightface
     device: ${env.INSIGHTFACE_DEVICE | cuda}
     preload: false
     max_concurrent_count: ${env.INSIGHTFACE_MAX_CONCURRENT_COUNT as integer | 1}
+    allowed_modules: [ detection, landmark_2d_106 ]
     model:
       provider: local
       url: https://github.com/deepinsight/insightface/releases/download/v0.7/antelopev2.zip
@@ -888,28 +816,7 @@ components:
       return_landmarks: true
       params:
         detection_size: [ 640, 640 ]
-
-  - id: embedding-processor
-    type: vector-processor
-    driver: native
-    actions:
-      - id: mean
-        method: mean
-        vectors: ${input.vectors}
-
-      - id: normalize
-        method: normalize
-        vector: ${input.vector}
-
-  - id: clipper
-    type: video-clipper
-    driver: ffmpeg
-    action:
-      video: ${input.video as video}
-      span:
-        start_time: ${input.start_time}
-        end_time: ${input.end_time}
-      precision: accurate
+        min_confidence: 0.6
 
   - id: source-synchronizer
     type: shell
@@ -983,6 +890,15 @@ components:
       stdin: ${input as text}
       output: ${result.stdout as json}
 
+  - id: face-frame-sampler
+    type: shell
+    action:
+      command: [ "${env.PYTHON | python}", -B, scripts/sample_face_frames.py ]
+      env:
+        PYTHONUTF8: "1"
+      stdin: ${input as text}
+      output: ${result.stdout as json}
+
   - id: video-fitter
     type: shell
     action:
@@ -1004,34 +920,10 @@ components:
   - id: segment-encoder
     type: shell
     action:
-      command:
-        - ${env.PYTHON | python}
-        - -B
-        - scripts/run_checked.py
-        - ffmpeg
-        - -v
-        - error
-        - -y
-        - -ss
-        - ${input.start_time as string}
-        - -i
-        - ${input.video as string}
-        - -frames:v
-        - ${input.frame_count as string}
-        - -vf
-        - ${input.filter as string}
-        - -an
-        - -c:v
-        - libx264
-        - -preset
-        - ultrafast
-        - -crf
-        - "18"
-        - -pix_fmt
-        - yuv420p
-        - ${input.path as string}
+      command: [ "${env.PYTHON | python}", -B, scripts/encode_segment.py ]
       env:
         PYTHONUTF8: "1"
+      stdin: ${input as text}
       output: ${result.stdout as json}
 
   - id: segment-concatenator
@@ -1043,19 +935,14 @@ components:
       stdin: ${input.segments as text}
       output: ${result.stdout as json}
 
-  - id: soundtrack-mixer
-    type: video-mixer
-    driver: ffmpeg
+  - id: soundtrack-layer
+    type: shell
     action:
-      method: overlay
-      video: ${input.video}
-      overlay: ${input.soundtrack}
-      placement:
-        width: 2
-        height: 2
-        opacity: 0.0
-      audio_mode: overlay
-      duration_mode: base
+      command: [ "${env.PYTHON | python}", -B, scripts/lay_soundtrack.py ]
+      env:
+        PYTHONUTF8: "1"
+      stdin: ${input as text}
+      output: ${result.stdout as json}
 
   - id: thumbnail-resizer
     type: image-processor
@@ -1075,13 +962,4 @@ components:
     action:
       method: put
       path: ${context.run_id}.webp
-      source: ${input.source}
-
-  - id: result-store
-    type: file-store
-    driver: local
-    base_path: ./output
-    action:
-      method: put
-      path: ${input.path}
       source: ${input.source}

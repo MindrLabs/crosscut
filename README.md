@@ -2,7 +2,9 @@
 
 # Crosscut
 
-A model-compose workflow and browser editor that cut several recordings of one performance into a single cross-cut video. Each camera is a link to any site yt-dlp supports, or a video file you upload. Cameras take turns on the beat of the song.
+A model-compose workflow and browser editor that cut several recordings of one performance into a single cross-cut video. Each camera is a link to any site yt-dlp supports, or a video file you upload. Cameras change on the beat of the song, where possible right after a zoom-in, pan or close-up ends, to the camera whose framing of the face carries on most naturally.
+
+![Crosscut demo](docs/demo.gif)
 
 ## Dependencies
 
@@ -10,7 +12,7 @@ A model-compose workflow and browser editor that cut several recordings of one p
 | :---: | :---: |
 | Python | 3.12 or later |
 | [uv](https://github.com/astral-sh/uv) | ✗ |
-| [model-compose](https://github.com/hanyeol/model-compose) | 0.4.128 |
+| [model-compose](https://github.com/hanyeol/model-compose) | `19e8b95` on `main` |
 | Node.js, `npm` | 22.18 or later |
 | `ffmpeg`, `ffprobe` | ✗ |
 | Google Chrome | ✗ |
@@ -58,11 +60,11 @@ curl -X POST http://localhost:8080/api/workflows/runs \
 | `url` | Link to a site yt-dlp supports. | `cameras[]` | ✗ without `path` |
 | `path` | Path of a video file the server opens directly. | `cameras[]` | ✗ without `url` |
 | `width`, `height` | Defaults `1280` and `720`. | `input` | ✓ |
-| `min_bars`, `max_bars` | The fewest and most bars of four beats one camera stays on, defaults `2` and `4`. Within that range, when no beat has the next camera starting a zoom-in, pan or close-up, the cut falls on the beat that stands out most from the beats around it. | `input` | ✓ |
-| `highlight_sensitivity` | One of `0.15`, `0.3`, `0.5` and `0.7`, default `0.3`. The higher the value, the more of the next camera's zoom-ins, pans and close-ups count as events, and the cut lands on those beats. | `input` | ✓ |
-| `transition_duration` | Zoom-out length in seconds, one of `0`, `0.3`, `0.6` and `1`, default `0.6`. With `0` the camera changes on a plain cut. | `input` | ✓ |
-| `glow_intensity` | Glow strength, one of `0`, `0.3`, `0.6` and `1`, default `0`. A cut that lands on a zoom-in, pan or close-up event flashes brighter and fades back within 0.15 seconds. With `0` there is no glow. | `input` | ✓ |
-| `focus_images` | Paths of face photos of one person. With them each cut looks for that person first and falls back to the largest face. Close-up events look only at that person's face, with no fallback to the largest face. Without them each cut looks for the person with the largest face on the previous camera. | `input` | ✓ |
+| `min_bars`, `max_bars` | The fewest and most bars of four beats one camera stays on, defaults `2` and `4`. Within that range, Crosscut avoids cuts that clash in pan direction, go straight back to the camera from two cuts before, or land just after the current camera's own video changes scene or just before the next camera's does. Among the rest, it first picks the beat or half beat right after the current camera finishes a zoom-in, pan or close-up, and otherwise a beat that stands out from the beats around it. Between cut points with equal highlight scores, it prefers the next camera that keeps the size and place of the largest face and the number, size and spread of all the faces on screen. It plans all the cuts of the song at once. | `input` | ✓ |
+| `highlight_sensitivity` | One of `0.15`, `0.3`, `0.5` and `0.7`, default `0.3`. The higher the value, the more of the current camera's zoom-ins, pans and close-ups count as events, and the edit shows each one through to its end before cutting on the next beat or half beat. A move that starts within a beat after the camera's own video changes scene, or that runs across such a change, does not count. | `input` | ✓ |
+| `transition_duration` | Zoom transition length in seconds, one of `0`, `0.3`, `0.6` and `1`, default `0.6`. When the next camera's face is smaller, the next shot starts at the previous face's size and zooms out. When it is bigger, the current shot zooms in on the face toward its size in the next shot before the cut. Both zooms magnify the frame at most twice and follow the face as it moves. A short shot zooms for at most half its length. With `0` the camera changes on a plain cut. | `input` | ✓ |
+| `glow_intensity` | Glow strength, one of `0`, `0.3`, `0.6` and `1`, default `0`. A cut made after a zoom-in, pan or close-up event ends flashes brighter and fades back within 0.15 seconds. With `0` there is no glow. | `input` | ✓ |
+| `dissolve_duration` | Dissolve length in seconds, one of `0`, `0.1`, `0.2` and `0.33`, default `0`. On every cut, the two cameras blend for half of that time before the cut and half after, and for less on a short shot. With `0` there is no dissolve. | `input` | ✓ |
 
 | Response field | Description |
 | --- | --- |
@@ -74,14 +76,53 @@ curl -X POST http://localhost:8080/api/workflows/runs \
 | Variable | Description | Default |
 | :---: | --- | :---: |
 | `PYTHON` | The Python that reads link details and runs the scripts that sync, analyze and render the cameras. On Windows `python` resolves to the base install even when started with `uv run`, so put `PYTHON=./.venv/Scripts/python.exe` in `.env`. | `python` |
+| `CAMERA_BATCH_SIZE` | How many cameras download and get their analysis copy at once. One camera's copy is made while another downloads, so the network and the GPU work together. | `4` |
 | `RENDER_BATCH_SIZE` | How many segments render at once. Each segment runs its own ffmpeg re-encode, so the CPU and memory are the first limits you hit when you raise it. | `2` |
 | `INSIGHTFACE_DEVICE` | The device face detection runs on. Set `cpu` to keep it off the GPU, which also slows down the video analysis that plans the cuts. | `cuda` |
-| `INSIGHTFACE_MAX_CONCURRENT_COUNT` | How many face detection requests run at once. Video analysis uses one model, rendering and `focus_images` embedding use another, and the limit applies to each. `0` means no limit. | `1` |
+| `INSIGHTFACE_MAX_CONCURRENT_COUNT` | How many face detection requests run at once. Video analysis and rendering use separate models, and the limit applies to each. `0` means no limit. | `1` |
 | `BROWSER_CHANNEL` | The browser opened for sign-in. | `chrome` |
-| `BROWSER_PERSISTENT_DIR` | Absolute path of a browser profile that keeps you signed in. When empty, the sign-in is lost when the service stops. | ✗ |
+| `BROWSER_PERSISTENT_DIR` | Path of the browser profile that keeps you signed in. Each camera opens its own tab, but they share this one profile, so you sign in to a site once and stay signed in after the service restarts. | `.cache/browser` |
 | `NPM` | The `npm` that installs and starts the editor dev server. On Windows put `NPM=npm.cmd` in `.env`. | `npm` |
 | `PORT` | The port the HTTP API is served on. | `8080` |
 | `WEB_PORT` | The port of the hot-reloading editor dev server. | `5173` |
+
+## Pipeline
+
+```text
+prepare-camera for four cameras at a time
+  ├→ resolve-camera (yt-dlp)
+  │    ↓
+  │  fit (640-pixel long side copy, NVDEC)
+  ↓
+sync-sources (8 kHz audio cross-correlation)
+  ├→ measure-camera-motion (ORB + RANSAC, scene changes inside a video)
+  ↓
+track-beats (spectral flux)
+  ↓
+score-chunk-faces for each 10-second chunk
+  ├→ sample-frames (one frame per beat)
+  │    ↓
+  │  detect-faces (antelopev2)
+  │    ↓
+  │  score-frames (face size, frontality, sharpness)
+  ↓
+build-edit-plan (search over beats and half beats)
+  ↓
+render-segment for each segment
+  ├→ sample-face-frames
+  │    ↓
+  │  detect-faces (antelopev2)
+  │    ↓
+  │  plan-zoom (zoom-out, zoom-in, glow, dissolve)
+  │    ↓
+  │  encode-segment (libx264)
+  ↓
+concatenate-segments (ffmpeg concat)
+  ↓
+lay-soundtrack
+  ↓
+MP4
+```
 
 ## Notes
 
@@ -89,6 +130,6 @@ curl -X POST http://localhost:8080/api/workflows/runs \
 - The workflow aligns cameras by their recorded audio, so the first camera that downloads or opens is the sync reference. Its audio supplies the beats and the soundtrack of the finished video.
 - The workflow realigns a video with sections cut out one section at a time and leaves a camera out wherever its sound does not match the first camera. When live vocals differ, as they often do between stages on different days, fewer sections match and some cameras may show up less.
 - Cameras with different frame rates and resolutions render at the first camera's frame rate and the output size.
-- A camera video whose long side exceeds 1920 pixels gets a copy with its long side scaled down to 1920 pixels in the original's folder before analysis, made once and used from then on. For an 8K video this takes a few minutes.
+- A camera video whose long side exceeds 640 pixels gets a copy with its long side scaled down to 640 pixels in the original's folder before analysis, made once. Analysis reads the copy and rendering reads the original. Making the copy decodes the original on an NVIDIA GPU, and the render does so only when the original is more than twice the output size in both width and height. The CPU decodes rotated videos and any video the GPU fails on. On the CPU an 8K video takes a few minutes to copy.
 - Downloaded and uploaded videos pile up in `uploads/`, render leftovers in `.cache/`, and finished videos and thumbnails in `output/`, so delete what you no longer need yourself.
 - Over HTTP with `output_only` on, a link that needs a signed-in session pauses the task and returns a `202` response with its `task_id`. Sign in, then resume it by sending `{}` to `POST /api/tasks/<task_id>/resume`.

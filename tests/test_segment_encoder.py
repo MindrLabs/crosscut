@@ -1,32 +1,25 @@
-import re
+import json
 import subprocess
 import sys
 from pathlib import Path
 
 import concatenate_segments
+import encode_segment as encode_segment_script
 import pytest
 from plan_zoom import plan_zoom
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def shell_command(compose, component_id, values):
+def shell_command(compose, component_id):
     component = next(
         component
         for component in compose["components"]
         if component["id"] == component_id
     )
-    command = [
-        re.sub(
-            r"\$\{input\.(\w+) as string\}",
-            lambda match: str(values[match.group(1)]),
-            str(part),
-        )
-        for part in component["action"]["command"]
-    ]
     return [
-        sys.executable if part == "${env.PYTHON | python}" else part
-        for part in command
+        sys.executable if part == "${env.PYTHON | python}" else str(part)
+        for part in component["action"]["command"]
     ]
 
 
@@ -76,11 +69,10 @@ def make_source(path):
     )
 
 
-def encode_segment(compose, source, target, frame_count):
+def encode_segment(compose, source, target, frame_count, dissolve=0):
     plan = plan_zoom(
         {
-            "detections": [None, None, None],
-            "focus_embedding": None,
+            "detections": [None] * 6,
             "transition_frames": 0,
             "is_first": False,
             "is_event": True,
@@ -89,29 +81,63 @@ def encode_segment(compose, source, target, frame_count):
             "target_width": 160,
             "target_height": 90,
             "glow_intensity": 0.6,
+            "dissolve_duration": dissolve,
+            "previous_source_video": str(source),
+            "previous_end_time": 1.0,
+            "next_source_video": str(source),
+            "next_start_time": 3.0,
         }
     )
     values = {
         "start_time": 0.51,
-        "video": source,
+        "video": str(source),
         "frame_count": frame_count,
         "filter": plan["filter"],
-        "path": target,
+        "overlays": plan["overlays"],
+        "path": str(target),
+        "target_width": 160,
+        "target_height": 90,
     }
     subprocess.run(
-        shell_command(compose, "segment-encoder", values),
+        shell_command(compose, "segment-encoder"),
+        input=json.dumps(values).encode("utf-8"),
         cwd=ROOT,
         check=True,
     )
 
 
+@pytest.mark.parametrize("dissolve", [0, 0.2])
 @pytest.mark.parametrize("frame_count", [30, 31, 61])
-def test_segment_encodes_exact_frame_count(compose, tmp_path, frame_count):
+def test_segment_encodes_exact_frame_count(
+    compose, tmp_path, frame_count, dissolve
+):
     source = tmp_path / "source.mp4"
     target = tmp_path / "segment.mp4"
     make_source(source)
-    encode_segment(compose, source, target, frame_count)
+    encode_segment(compose, source, target, frame_count, dissolve)
     assert decoded_frames(target) == frame_count
+
+
+def test_encode_command_layers_overlays():
+    overlay = {
+        "video": "next.mp4",
+        "start_time": 2.9,
+        "frame_count": 3,
+        "filter": "fps=30,format=yuva420p",
+    }
+    values = {
+        "start_time": 1.0,
+        "video": "current.mp4",
+        "frame_count": 30,
+        "overlays": [overlay],
+        "path": "segment.mp4",
+    }
+    command = encode_segment_script.encode_command(values, [], "fps=30")
+    assert command.count("-i") == 2
+    graph = command[command.index("-filter_complex") + 1]
+    assert "overlay=" in graph
+    assert "eof_action=pass" in graph
+    assert "-vf" not in command
 
 
 def test_segment_list_quotes_absolute_paths(tmp_path, monkeypatch):

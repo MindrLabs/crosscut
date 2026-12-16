@@ -1,74 +1,92 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { RENDER_MESSAGES, outputFileName, type RenderController } from './useRender.ts'
 import { messages } from '../lib/i18n.ts'
-import { progressLabel, type ProgressLine, type RenderProgress } from '../lib/progress.ts'
+import {
+  elapsedText,
+  progressLabel,
+  type ProgressLine,
+  type RenderProgress,
+} from '../lib/progress.ts'
 import { useStore } from '../store/useStore.ts'
 
-const MIN_NUMBERED_SHARE = 0.04
+const TICK_MILLISECONDS = 1000
 
-const STATUS_MARKS: Record<ProgressLine['status'], string> = {
-  running: '…',
-  done: '✓',
-  failed: '✗',
+const STATUS_PATHS: Record<Exclude<ProgressLine['status'], 'running'>, string> = {
+  done: 'M5 12l5 5 9-10',
+  failed: 'M6 6l12 12M18 6L6 18',
+  stopped: 'M5 12h14',
 }
 
-function elapsedText(seconds: number): string {
-  const total = Math.max(1, Math.round(seconds))
-  const minutes = Math.floor(total / 60)
+function useNow(ticking: boolean): number {
+  const [now, setNow] = useState(() => Date.now())
 
-  return minutes
-    ? messages.render.elapsedMinutes(minutes, total % 60)
-    : messages.render.elapsedSeconds(total)
+  useEffect(() => {
+    if (!ticking) return
+
+    const tick = () => setNow(Date.now())
+    const first = setTimeout(tick, 0)
+    const timer = setInterval(tick, TICK_MILLISECONDS)
+
+    return () => {
+      clearTimeout(first)
+      clearInterval(timer)
+    }
+  }, [ticking])
+
+  return now
+}
+
+function StatusMark({ status }: { status: ProgressLine['status'] }) {
+  if (status === 'running') {
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        aria-hidden="true"
+        className="progress-log__mark progress-log__icon progress-log__dots"
+      >
+        <rect x="2.4" y="13.4" width="3.2" height="3.2" />
+        <rect x="10.4" y="13.4" width="3.2" height="3.2" />
+        <rect x="18.4" y="13.4" width="3.2" height="3.2" />
+      </svg>
+    )
+  }
+
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className="progress-log__mark progress-log__icon">
+      <path d={STATUS_PATHS[status]} />
+    </svg>
+  )
 }
 
 function Progress({ progress }: { progress: RenderProgress }) {
   const log = useRef<HTMLOListElement>(null)
-  const { lines, segments, renderedCount, reattached } = progress
-  const totalDuration = segments.reduce((total, segment) => total + segment.duration, 0)
+  const { lines, reattached, pausedAt, resumedAt = 0 } = progress
+  const paused = pausedAt !== undefined
+  const ticked = useNow(!paused && lines.some((line) => line.status === 'running'))
+  const now = pausedAt ?? Math.max(ticked, resumedAt)
 
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight
   }, [lines])
 
-  if (!lines.length && !segments.length && !reattached) return null
+  if (!lines.length && !reattached) return null
 
   return (
     <div className="render-progress" aria-live="off">
-      <ol className="progress-log" ref={log}>
+      <ol className={paused ? 'progress-log progress-log--paused' : 'progress-log'} ref={log}>
         {reattached && (
           <li className="small ko progress-log__note">{messages.render.reattached}</li>
         )}
         {lines.map((line) => (
           <li key={line.key} className="small ko progress-log__line" data-status={line.status}>
-            <span className="progress-log__mark" aria-hidden="true">
-              {STATUS_MARKS[line.status]}
-            </span>
+            <StatusMark status={line.status} />
             <span className="numeric">{progressLabel(progress, line)}</span>
-            {line.status === 'done' && line.elapsed != null && (
-              <span className="numeric progress-log__time">{elapsedText(line.elapsed)}</span>
-            )}
+            <span className="numeric progress-log__time">{elapsedText(line, now)}</span>
             {line.error && <span className="progress-log__error">{line.error}</span>}
           </li>
         ))}
       </ol>
-      {segments.length > 0 && (
-        <ol className="segment-timeline" aria-label={messages.render.timeline}>
-          {segments.map((segment, index) => (
-            <li
-              key={index}
-              className="label numeric segment-timeline__segment"
-              style={{ flexGrow: segment.duration }}
-              data-rendered={index < renderedCount ? 'true' : 'false'}
-              aria-label={messages.camera.numbered(segment.cameraNumber)}
-            >
-              {segment.duration >= totalDuration * MIN_NUMBERED_SHARE && (
-                <span aria-hidden="true">{segment.cameraNumber}</span>
-              )}
-            </li>
-          ))}
-        </ol>
-      )}
     </div>
   )
 }

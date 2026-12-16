@@ -4,10 +4,9 @@ import { useStore } from '../store/useStore.ts'
 
 export function CameraList() {
   const cameras = useStore((state) => state.cameras)
-  const selection = useStore((state) => state.selection)
+  const selectedId = useStore((state) => state.selectedId)
   const selectCamera = useStore((state) => state.selectCamera)
   const addCamera = useStore((state) => state.addCamera)
-  const selectedId = selection?.kind === 'camera' ? selection.id : null
 
   return (
     <>
