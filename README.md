@@ -90,34 +90,34 @@ curl -X POST http://localhost:8080/api/workflows/runs \
 
 ```text
 prepare-camera for each camera
-  ├→ resolve-camera (download the link or open the file)
+  ├→ resolve-camera (download the link with yt-dlp or open the file)
   │    ↓
-  │  fit (smaller copy for analysis)
+  │  fit (smaller copy for analysis, NVDEC)
   ↓
 sync-sources (sync the cameras by their audio)
-  ├→ measure-camera-motion (zooms, pans and scene changes)
+  ├→ measure-camera-motion (zooms, pans and scene changes, ORB + RANSAC)
   ↓
-track-beats (beats of the song)
+track-beats (beats of the song, spectral flux)
   ↓
 score-chunk-faces for each part of each camera
   ├→ sample-frames (frames on the beats)
   │    ↓
-  │  detect-faces
+  │  detect-faces (antelopev2)
   │    ↓
-  │  score-frames (how well each face is framed)
+  │  score-frames (face size, frontality and sharpness)
   ↓
 build-edit-plan (cut points and the next camera)
   ↓
 render-segment for each segment
   ├→ sample-face-frames
   │    ↓
-  │  detect-faces
+  │  detect-faces (antelopev2)
   │    ↓
   │  plan-zoom (zoom, glow and dissolve)
   │    ↓
-  │  encode-segment
+  │  encode-segment (libx264)
   ↓
-concatenate-segments
+concatenate-segments (ffmpeg concat)
   ↓
 lay-soundtrack (audio of the first camera)
   ↓

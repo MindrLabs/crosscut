@@ -90,34 +90,34 @@ curl -X POST http://localhost:8080/api/workflows/runs \
 
 ```text
 카메라마다 prepare-camera
-  ├→ resolve-camera(링크를 받거나 파일을 열기)
+  ├→ resolve-camera(yt-dlp로 링크를 받거나 파일을 열기)
   │    ↓
-  │  fit(분석용으로 줄인 사본)
+  │  fit(분석용으로 줄인 사본, NVDEC)
   ↓
 sync-sources(오디오로 동기화)
-  ├→ measure-camera-motion(줌·팬·장면 전환)
+  ├→ measure-camera-motion(줌·팬·장면 전환, ORB + RANSAC)
   ↓
-track-beats(곡의 박)
+track-beats(곡의 박, 스펙트럼 플럭스)
   ↓
 카메라의 구간마다 score-chunk-faces
   ├→ sample-frames(박에 맞춘 프레임)
   │    ↓
-  │  detect-faces
+  │  detect-faces(antelopev2)
   │    ↓
-  │  score-frames(얼굴이 얼마나 잘 잡혔는지)
+  │  score-frames(얼굴 크기·정면도·선명도)
   ↓
 build-edit-plan(컷 지점과 다음 카메라)
   ↓
 세그먼트마다 render-segment
   ├→ sample-face-frames
   │    ↓
-  │  detect-faces
+  │  detect-faces(antelopev2)
   │    ↓
   │  plan-zoom(줌·발광·디졸브)
   │    ↓
-  │  encode-segment
+  │  encode-segment(libx264)
   ↓
-concatenate-segments
+concatenate-segments(ffmpeg concat)
   ↓
 lay-soundtrack(첫 번째 카메라의 오디오)
   ↓
