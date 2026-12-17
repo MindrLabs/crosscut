@@ -227,6 +227,7 @@ def measure_camera_motion(videos, tracks, start_time, end_time):
 
 
 def main():
+    cv2.setNumThreads(1)
     values = json.loads(sys.stdin.buffer.read().decode("utf-8"))
     series = measure_camera_motion(
         values["videos"],
