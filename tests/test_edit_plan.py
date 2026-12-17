@@ -422,6 +422,9 @@ def test_pan_vector_skips_samples_without_direction():
     assert build_edit_plan.pan_vector(motion, 0.5, 1.5) is None
 
 
+WIDE_FACE = {"x": 0.45, "y": 0.4, "width": 0.1, "height": 0.2}
+
+
 def test_plan_reads_older_analysis_without_direction_or_aspect():
     beats = [
         {"time": index * BEAT_DURATION, "strength": 1.0}
@@ -454,7 +457,6 @@ def test_event_series_reports_thresholds():
     assert series[1][2] == build_edit_plan.EVENT_FLOORS["pan"]
 
 
-WIDE_FACE = {"x": 0.45, "y": 0.4, "width": 0.1, "height": 0.2}
 CLOSE_FACE = {"x": 0.3, "y": 0.1, "width": 0.4, "height": 0.8}
 NEAR_CLOSE_FACE = {"x": 0.32, "y": 0.15, "width": 0.36, "height": 0.7}
 GROUP_FACES = [

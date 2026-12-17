@@ -304,13 +304,6 @@ def face_layout(faces, aspect, target_aspect):
     }
 
 
-def layout_distance(outgoing, incoming):
-    return (
-        quantize(abs(incoming["count"] - outgoing["count"])),
-        quantize(abs(incoming["area"] - outgoing["area"])),
-    ) + continuity(outgoing["hull"], incoming["hull"])
-
-
 def continuity(outgoing, incoming):
     if outgoing is None or incoming is None:
         return None
@@ -335,6 +328,13 @@ def continuity(outgoing, incoming):
         quantize(abs(math.log(incoming_area / outgoing_area))),
         quantize(distance),
     )
+
+
+def layout_distance(outgoing, incoming):
+    return (
+        quantize(abs(incoming["count"] - outgoing["count"])),
+        quantize(abs(incoming["area"] - outgoing["area"])),
+    ) + continuity(outgoing["hull"], incoming["hull"])
 
 
 def pan_vector(motion, start_time, end_time):
