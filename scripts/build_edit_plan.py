@@ -96,22 +96,26 @@ def event_onsets(values, key, threshold):
     return onsets
 
 
-def event_end(values, key, onset_time, threshold):
-    end_time = onset_time
+def event_peak(values, key, onset_time, threshold):
+    peak = None
+    last_time = onset_time
 
     for sample in values:
-        if sample["time"] <= onset_time:
+        if sample["time"] < onset_time:
             continue
 
-        if sample["time"] - end_time > QUIET_SECONDS + 1e-6:
+        if sample["time"] - last_time > QUIET_SECONDS + 1e-6:
             break
 
-        end_time = sample["time"]
+        last_time = sample["time"]
+
+        if peak is None or sample[key] > peak[key]:
+            peak = sample
 
         if sample[key] <= QUIET_RATIO * threshold:
             break
 
-    return end_time
+    return peak
 
 
 def spaced(events):
@@ -169,7 +173,7 @@ def shot_cut_between(shot_cuts, low, high):
 
 def touches_shot_cut(event, shot_cuts, reach):
     return shot_cut_between(
-        shot_cuts, event["time"] - reach, event["end_time"]
+        shot_cuts, event["time"] - reach, event["peak_time"]
     )
 
 
@@ -177,14 +181,15 @@ def series_events(series, shot_cuts=(), reach=0.0):
     events = []
 
     for samples, key, threshold in series:
-        events.extend(
-            {
-                "time": onset["time"],
-                "end_time": event_end(samples, key, onset["time"], threshold),
-                "score": onset["score"] / threshold,
-            }
-            for onset in event_onsets(samples, key, threshold)
-        )
+        for onset in event_onsets(samples, key, threshold):
+            peak = event_peak(samples, key, onset["time"], threshold)
+            events.append(
+                {
+                    "time": onset["time"],
+                    "peak_time": peak["time"],
+                    "score": peak[key] / threshold,
+                }
+            )
 
     return spaced(
         [
@@ -200,7 +205,7 @@ def event_score(events, start_time, beat_time, beat_duration):
         event["score"]
         for event in events
         if start_time <= event["time"]
-        and beat_time - beat_duration < event["end_time"] <= beat_time
+        and beat_time - beat_duration < event["peak_time"] <= beat_time
     ]
     return max(scores, default=None)
 

@@ -110,15 +110,15 @@ def run_plan(
 
 
 def test_touches_shot_cut_spans_reach_before_event():
-    event = {"time": 5.0, "end_time": 6.0, "score": 1.0}
+    event = {"time": 5.0, "peak_time": 6.0, "score": 1.0}
     assert build_edit_plan.touches_shot_cut(event, [5.8], 0.5)
     assert build_edit_plan.touches_shot_cut(event, [4.6], 0.5)
     assert not build_edit_plan.touches_shot_cut(event, [7.0], 0.5)
     assert not build_edit_plan.touches_shot_cut(event, [4.0], 0.5)
 
 
-def test_plan_ignores_face_event_ending_at_shot_cut():
-    plan = run_plan(events={}, face_events={0: [5.0]}, shot_cuts={0: [6.0]})
+def test_plan_ignores_face_event_peaking_at_shot_cut():
+    plan = run_plan(events={}, face_events={0: [5.0]}, shot_cuts={0: [5.0]})
     assert plan["segments"][1]["is_event"] is False
 
 
@@ -131,9 +131,9 @@ def test_shot_cut_between_includes_both_ends():
 
 
 def test_plan_avoids_incoming_shot_cut_detected_just_before_cut():
-    plan = run_plan(events={0: [5.0]}, shot_cuts={1: [5.95]})
+    plan = run_plan(events={0: [5.0]}, shot_cuts={1: [4.95]})
     first_cut = plan["segments"][1]
-    assert (first_cut["source_index"], first_cut["start_time"]) != (1, 6.0)
+    assert (first_cut["source_index"], first_cut["start_time"]) != (1, 5.0)
 
 
 def test_highlight_outranks_continuity():
@@ -145,10 +145,10 @@ def test_highlight_outranks_continuity():
 
 def test_plan_avoids_cut_right_before_incoming_shot_cut():
     plain = run_plan(events={0: [5.0]})["segments"][1]
-    assert (plain["source_index"], plain["start_time"]) == (1, 6.0)
-    plan = run_plan(events={0: [5.0]}, shot_cuts={1: [6.1]})
+    assert (plain["source_index"], plain["start_time"]) == (1, 5.0)
+    plan = run_plan(events={0: [5.0]}, shot_cuts={1: [5.1]})
     first_cut = plan["segments"][1]
-    assert (first_cut["source_index"], first_cut["start_time"]) != (1, 6.0)
+    assert (first_cut["source_index"], first_cut["start_time"]) != (1, 5.0)
 
 
 def test_plan_avoids_cut_right_after_outgoing_shot_cut():
@@ -158,19 +158,19 @@ def test_plan_avoids_cut_right_after_outgoing_shot_cut():
     assert (segments[0]["source_index"], segments[1]["start_time"]) != (0, 8.0)
 
 
-def test_cuts_after_current_camera_event_ends():
+def test_cuts_on_current_camera_event_peak():
     plan = run_plan(events={0: [5.0]})
     first_cut = plan["segments"][1]
     assert first_cut["source_index"] == 1
-    assert first_cut["start_time"] == pytest.approx(6.0)
+    assert first_cut["start_time"] == pytest.approx(5.0)
     assert first_cut["is_event"] is True
 
 
-def test_cuts_after_current_camera_face_event_ends():
+def test_cuts_on_current_camera_face_event_peak():
     plan = run_plan(events={}, face_events={0: [5.0]})
     first_cut = plan["segments"][1]
     assert first_cut["source_index"] == 1
-    assert first_cut["start_time"] == pytest.approx(6.0)
+    assert first_cut["start_time"] == pytest.approx(5.0)
     assert first_cut["is_event"] is True
     plain = run_plan(events={})["segments"][1]
     assert plain["start_time"] == pytest.approx(8.0)
@@ -345,12 +345,12 @@ def test_event_onsets_after_gap_judge_existing_samples():
     assert build_edit_plan.event_onsets(loud, "zoom", 0.5) == []
 
 
-def test_event_score_takes_best_event_ending_in_the_last_beat():
+def test_event_score_takes_best_event_peaking_in_the_last_beat():
     events = [
-        {"time": 8.0, "end_time": 9.6, "score": 1.0},
-        {"time": 8.5, "end_time": 9.9, "score": 2.0},
-        {"time": 3.0, "end_time": 9.8, "score": 4.0},
-        {"time": 9.0, "end_time": 10.2, "score": 5.0},
+        {"time": 8.0, "peak_time": 9.6, "score": 1.0},
+        {"time": 8.5, "peak_time": 9.9, "score": 2.0},
+        {"time": 3.0, "peak_time": 9.8, "score": 4.0},
+        {"time": 9.0, "peak_time": 10.2, "score": 5.0},
     ]
     assert build_edit_plan.event_score(events, 6.0, 10.0, 0.5) == 2.0
     assert build_edit_plan.event_score(events, 6.0, 20.0, 0.5) is None
